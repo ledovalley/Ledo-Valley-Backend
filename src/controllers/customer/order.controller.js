@@ -4,6 +4,7 @@ import Order from "../../models/Order.js";
 import Product from "../../models/Product.js";
 import { env } from "../../config/env.js";
 import { generateInvoicePDF } from "../../services/invoice.service.js";
+import { reconcileOrder } from "../../services/paymentReconciliation.service.js";
 
 /* ======================================================
    LIST CUSTOMER ORDERS
@@ -22,6 +23,48 @@ export const listMyOrders = async (req, res) => {
         res.status(500).json({
             message: "Failed to fetch orders",
         });
+    }
+};
+
+/* ======================================================
+   CHECK PAYMENT (customer)
+   Used by the "confirming your payment" page. Asks PayU at most
+   once every 20 seconds per order, then returns the current order.
+====================================================== */
+export const checkMyPayment = async (req, res) => {
+    try {
+        const order = await Order.findOne({
+            _id: req.params.orderId,
+            customerId: req.customer.id,
+        });
+
+        if (!order) {
+            return res.status(404).json({ message: "Order not found" });
+        }
+
+        const lastChecked = order.payment?.lastCheckedAt
+            ? new Date(order.payment.lastCheckedAt).getTime()
+            : 0;
+
+        const needsCheck =
+            order.payment?.method !== "COD" &&
+            ["PENDING", "FAILED"].includes(order.payment?.status) &&
+            Date.now() - lastChecked > 20 * 1000;
+
+        let latest = order;
+        if (needsCheck) {
+            try {
+                ({ order: latest } = await reconcileOrder(order, "customer payment page"));
+            } catch (error) {
+                console.error("CUSTOMER PAYMENT CHECK FAILED:", order.orderNumber, error?.message || error);
+            }
+        }
+
+        const fresh = await Order.findById(latest._id).lean();
+        res.json(fresh);
+    } catch (error) {
+        console.error("CHECK MY PAYMENT ERROR:", error);
+        res.status(500).json({ message: "Failed to check payment" });
     }
 };
 
@@ -193,6 +236,28 @@ export const retryPayment = async (req, res) => {
         ) {
             return res.status(400).json({
                 message: "Payment retry not allowed for this order status",
+            });
+        }
+
+        // Before taking a second payment, make sure the first one didn't go through.
+        try {
+            const { result } = await reconcileOrder(order, "check before retry");
+            if (result === "paid" || result === "already_paid") {
+                return res.status(409).json({
+                    message: "Good news: your payment went through, so there's no need to pay again.",
+                    paid: true,
+                });
+            }
+            if (result === "pending") {
+                return res.status(409).json({
+                    message: "Your bank is still confirming the earlier payment. Please wait a few minutes before trying again.",
+                    pending: true,
+                });
+            }
+        } catch (error) {
+            console.error("PRE-RETRY PAYU CHECK FAILED:", order.orderNumber, error?.message || error);
+            return res.status(503).json({
+                message: "We couldn't confirm your earlier payment just now. Please try again in a minute.",
             });
         }
 
