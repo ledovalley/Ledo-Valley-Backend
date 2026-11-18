@@ -182,21 +182,13 @@ export const createCheckout = async (req, res) => {
     });
 
     if (existingPendingOrder) {
-      // Auto-cancel the stale pending order
+      // Auto-cancel the stale pending order. If its payment later turns out
+      // to have succeeded, the PayU check restores it (cancelledBy SYSTEM).
+      // Stock is only taken when a payment succeeds, so there is none to restore.
       existingPendingOrder.status = "CANCELLED";
+      existingPendingOrder.cancelledBy = "SYSTEM";
       existingPendingOrder.payment.status = "FAILED";
       existingPendingOrder.payment.failureReason = "Superseded by new checkout attempt";
-
-      // Restore locked stock for the old order
-      for (const item of existingPendingOrder.items) {
-        const p = await Product.findById(item.productId).session(session);
-        const v = p?.variants.id(item.variantId);
-        if (v) {
-          v.stock += item.quantity;
-          v.availability = v.stock > 0 && v.status === "ACTIVE" && p.status === "ACTIVE";
-          await p.save({ session });
-        }
-      }
       await existingPendingOrder.save({ session });
     }
 

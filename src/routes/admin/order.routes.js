@@ -8,6 +8,7 @@ import {
     rejectReturn,
     completeRefund,
     refundCancelledOrder,
+    verifyOrderPayment,
     downloadOrderInvoice,
     downloadBulkInvoices,
 } from "../../controllers/admin/order.controller.js";
@@ -34,6 +35,7 @@ router.patch(
 
 router.patch("/orders/:orderId/reject-return", authenticateAdmin, rejectReturn);
 router.patch("/orders/:orderId/refund-cancelled", authenticateAdmin, refundCancelledOrder);
+router.post("/orders/:orderId/verify-payment", authenticateAdmin, verifyOrderPayment);
 router.get("/orders/:orderId/invoice", authenticateAdmin, downloadOrderInvoice);
 
 export default router;

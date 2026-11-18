@@ -112,6 +112,7 @@ export const cancelMyOrder = async (req, res) => {
         }
 
         order.status = "CANCELLED";
+        order.cancelledBy = "CUSTOMER";
 
         if (order.payment.status === "PENDING") {
             order.payment.status = "FAILED";

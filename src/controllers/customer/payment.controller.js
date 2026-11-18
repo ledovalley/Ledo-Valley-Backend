@@ -1,273 +1,190 @@
 import crypto from "crypto";
-import mongoose from "mongoose";
 import Order from "../../models/Order.js";
-import Product from "../../models/Product.js";
-import Customer from "../../models/Customer.js";
-import Coupon from "../../models/Coupon.js";
-import { sendOrderConfirmationEmail } from "../../services/email.service.js";
 import { env } from "../../config/env.js";
+import { verifyPayUPayments } from "../../services/payu.service.js";
+import {
+  markOrderPaid,
+  orderNumberFromTxnId,
+  reconcileOrder,
+} from "../../services/paymentReconciliation.service.js";
+
+/*
+ * PayU sends the customer's browser back here after payment.
+ * A payment is recorded from PayU's own records (or a valid hash), and is
+ * never thrown away because of a stock or email problem.
+ */
+
+const frontend = () => env.FRONTEND_URL || "https://www.ledovalley.com";
+
+const payloadOf = (req) =>
+  req.body && Object.keys(req.body).length ? req.body : req.query || {};
+
+/* PayU response hash: sha512(SALT|status||||||udf5|udf4|udf3|udf2|udf1|email|firstname|productinfo|amount|txnid|key) */
+const validResponseHash = (p) => {
+  if (!p?.hash || !p?.txnid) return false;
+
+  const udf = [p.udf5, p.udf4, p.udf3, p.udf2, p.udf1].map((v) => v || "");
+  let str = [
+    env.PAYU_SALT,
+    p.status || "",
+    "", "", "", "", "",
+    ...udf,
+    p.email || "",
+    p.firstname || "",
+    p.productinfo || "Ledo Valley Order",
+    p.amount || "",
+    p.txnid,
+    env.PAYU_KEY,
+  ].join("|");
+
+  const charges = p.additionalCharges || p.additional_charges;
+  if (charges) str = `${charges}|${str}`;
+
+  const expected = crypto.createHash("sha512").update(str).digest("hex");
+  return expected === String(p.hash).toLowerCase();
+};
+
+const failedRedirect = (res, order, message) =>
+  res.redirect(
+    `${frontend()}/payment/payment-failed?${order ? `orderId=${order._id}&` : ""}error=${encodeURIComponent(message)}`
+  );
+
+const PROCESSING_MESSAGE =
+  "Your payment is still being confirmed by your bank. Please don't pay again — your order will update automatically within a few minutes.";
 
 /* ======================================================
-   PAYU SUCCESS CALLBACK
+   PAYU SUCCESS RETURN
 ====================================================== */
 export const payuSuccess = async (req, res) => {
-  const FRONTEND_URL = env.FRONTEND_URL || "https://www.ledovalley.com";
-  const session = await mongoose.startSession();
-  session.startTransaction();
+  const p = payloadOf(req);
 
   try {
-    const payload =
-      req.body && Object.keys(req.body).length
-        ? req.body
-        : req.query;
+    if (!p.txnid) return failedRedirect(res, null, "Invalid payment response");
 
-    const {
-      txnid,
-      mihpayid,
-      status,
-      hash,
-      email,
-      firstname,
-      amount,
-      additionalCharges,
-    } = payload || {};
+    const order = await Order.findOne({ orderNumber: orderNumberFromTxnId(p.txnid) });
+    if (!order) return failedRedirect(res, null, "Order not found");
 
-    if (!txnid || !hash) {
-      throw new Error("Invalid payment payload");
+    if (order.payment?.status === "SUCCESS") {
+      return res.redirect(`${frontend()}/payment/payment-success`);
     }
 
-    if (status !== "success") {
-      throw new Error("Payment not successful");
+    // Fast path: PayU says success and the hash proves it came from PayU.
+    if (p.status === "success" && validResponseHash(p)) {
+      await markOrderPaid(order._id, {
+        txnid: p.txnid,
+        mihpayid: p.mihpayid,
+        amount: p.amount,
+        source: "PayU return",
+      });
+      return res.redirect(`${frontend()}/payment/payment-success`);
     }
 
-    /* =============================
-       VERIFY HASH (CORRECT FORMAT)
-    ============================== */
-
-    let reverseHashString =
-      env.PAYU_SALT +
-      "|" +
-      status +
-      "|||||||||||" + // 🔥 11 empty fields
-      (email || "") +
-      "|" +
-      (firstname || "") +
-      "|Ledo Valley Order|" +
-      amount +
-      "|" +
-      txnid +
-      "|" +
-      env.PAYU_KEY;
-
-    if (additionalCharges) {
-      reverseHashString = additionalCharges + "|" + reverseHashString;
+    // Otherwise ask PayU directly rather than guessing.
+    const { result } = await reconcileOrder(order, "PayU return (verified)");
+    if (result === "paid" || result === "already_paid") {
+      return res.redirect(`${frontend()}/payment/payment-success`);
     }
+    if (result === "pending") return failedRedirect(res, order, PROCESSING_MESSAGE);
 
-    const generatedHash = crypto
-      .createHash("sha512")
-      .update(reverseHashString)
-      .digest("hex");
-
-    if (generatedHash !== hash) {
-      console.error("HASH MISMATCH");
-      throw new Error("Invalid payment signature");
-    }
-
-    /* =============================
-       FETCH ORDER
-    ============================== */
-
-    const baseOrderNumber = txnid.split("A")[0];
-
-    const order = await Order.findOne({
-      orderNumber: baseOrderNumber,
-    }).session(session);
-
-    if (!order) {
-      throw new Error("Order not found");
-    }
-
-    if (order.payment.status === "SUCCESS") {
-      await session.commitTransaction();
-      session.endSession();
-      return res.redirect(`${FRONTEND_URL}/payment/payment-success`);
-    }
-
-    /* =============================
-       UPDATE PAYMENT STATUS
-    ============================== */
-
-    order.payment.status = "SUCCESS";
-    order.payment.payuPaymentId = mihpayid;
-    order.payment.paidAt = new Date();
-    order.status = "PAYMENT_SUCCESS";
-
-    /* =============================
-       REDUCE STOCK
-    ============================== */
-
-    for (const item of order.items) {
-      const product = await Product.findById(
-        item.productId
-      ).session(session);
-
-      if (!product) {
-        throw new Error("Product not found");
-      }
-
-      const variant = product.variants.id(item.variantId);
-
-      if (!variant) {
-        throw new Error("Variant not found");
-      }
-
-      if (variant.stock < item.quantity) {
-        throw new Error("Stock mismatch");
-      }
-
-      variant.stock -= item.quantity;
-
-      variant.availability =
-        variant.stock > 0 &&
-        variant.status === "ACTIVE" &&
-        product.status === "ACTIVE";
-
-      await product.save({ session });
-    }
-
-    /* =============================
-       CLEAR CART
-    ============================== */
-
-    await Customer.findByIdAndUpdate(
-      order.customerId,
-      { cart: [] },
-      { session }
-    );
-
-    /* =============================
-       INCREMENT COUPON
-    ============================== */
-
-    if (order.coupon?.code) {
-      await Coupon.findOneAndUpdate(
-        { code: order.coupon.code },
-        { $inc: { usedCount: 1 } },
-        { session }
-      );
-    }
-
-    await order.save({ session });
-
-    await session.commitTransaction();
-    session.endSession();
-
-    console.log("Before redirecting to success page");
-
-    // ✅ Immediately redirect success
-    res.redirect(`${FRONTEND_URL}/payment/payment-success`);
-
-    // 🔥 Run async background tasks (don’t block response)
-    (async () => {
-      try {
-        console.log("Starting post-payment background tasks");
-        await sendOrderConfirmationEmail(order);
-      } catch (err) {
-        console.error("POST PROCESS ERROR:", err);
-      }
-    })();
+    console.error("PAYU SUCCESS RETURN NOT CONFIRMED:", p.txnid, result);
+    return failedRedirect(res, order, "We couldn't confirm this payment. If money was taken, it will be updated automatically or refunded.");
   } catch (error) {
-    await session.abortTransaction();
-    session.endSession();
-
     console.error("PAYU SUCCESS ERROR:", error);
-
-    return res.redirect(
-      `${FRONTEND_URL}/payment/payment-failed?error=Verification Failed`
-    );
+    // Never tell the customer it failed when we simply couldn't check:
+    // the reconciliation job will pick it up.
+    return failedRedirect(res, null, PROCESSING_MESSAGE);
   }
 };
 
 /* ======================================================
-   PAYU FAILURE CALLBACK
+   PAYU FAILURE RETURN
 ====================================================== */
 export const payuFailure = async (req, res) => {
-  const FRONTEND_URL = env.FRONTEND_URL || "https://www.ledovalley.com";
+  const p = payloadOf(req);
 
   try {
-    const payload =
-      req.body && Object.keys(req.body).length ? req.body : req.query;
+    console.log("PAYU FAILURE RECEIVED:", { txnid: p.txnid, status: p.status, error: p.error_Message });
 
-    console.log("PAYU FAILURE RECEIVED:", JSON.stringify(payload, null, 2));
+    if (!p.txnid) return failedRedirect(res, null, "Payment failed or cancelled");
 
-    const { txnid, status, error_Message } = payload || {};
+    const order = await Order.findOne({ orderNumber: orderNumberFromTxnId(p.txnid) });
+    if (!order) return failedRedirect(res, null, "Payment failed or cancelled");
 
-    if (!txnid) {
-      console.warn("PAYU FAILURE: No txnid found in payload");
-      return res.redirect(`${FRONTEND_URL}/payment/payment-failed`);
+    if (order.payment?.status === "SUCCESS") {
+      return res.redirect(`${frontend()}/payment/payment-success`);
     }
 
-    const baseOrderNumber = txnid.split("A")[0];
-    console.log(`Processing failure for Order: ${baseOrderNumber}`);
+    // PayU sometimes returns here while UPI/netbanking is still processing.
+    let payu = null;
+    try {
+      payu = (await verifyPayUPayments([p.txnid]))[p.txnid];
+    } catch (error) {
+      console.error("PAYU VERIFY ON FAILURE ERROR:", error?.message || error);
+    }
 
-    const order = await Order.findOne({
-      orderNumber: baseOrderNumber,
-    });
+    if (payu?.status === "success") {
+      await markOrderPaid(order._id, {
+        txnid: p.txnid,
+        mihpayid: payu.mihpayid,
+        amount: payu.amount,
+        source: "PayU check on failure return",
+      });
+      return res.redirect(`${frontend()}/payment/payment-success`);
+    }
 
-    if (order && order.payment.status !== "SUCCESS") {
-      order.payment.status = "FAILED";
-      order.payment.failureReason = error_Message || status || "Cancelled";
-      
-      const currentRetries = order.payment.retryCount || 0;
-      
-      if (currentRetries >= 1) {
-        order.status = "CANCELLED";
-        console.log(`Order ${baseOrderNumber} status updated to CANCELLED (Retry Exhausted)`);
-        
-        // Restore stock since order is cancelled
-        const session = await mongoose.startSession();
-        session.startTransaction();
-        try {
-          for (const item of order.items) {
-              const product = await Product.findById(item.productId).session(session);
-              const variant = product?.variants.id(item.variantId);
-              if (variant) {
-                  variant.stock += item.quantity;
-                  variant.availability = variant.stock > 0 && variant.status === "ACTIVE" && product.status === "ACTIVE";
-                  await product.save({ session });
-              }
-          }
-          await session.commitTransaction();
-        } catch (e) {
-          console.error("Failed to restore stock on auto-cancellation", e);
-          await session.abortTransaction();
-        } finally {
-          session.endSession();
-        }
-      } else {
-        order.status = "PAYMENT_FAILED";
-        console.log(`Order ${baseOrderNumber} status updated to PAYMENT_FAILED`);
-      }
-
+    if (payu?.status === "pending" || String(p.status).toLowerCase() === "pending" || !payu) {
+      // Don't mark failed: the background check will settle it.
+      order.payment.failureReason = "Awaiting confirmation from PayU";
       await order.save();
+      return failedRedirect(res, order, PROCESSING_MESSAGE);
     }
 
-    const redirectUrl = order
-      ? `${FRONTEND_URL}/payment/payment-failed?orderId=${order._id}&error=${encodeURIComponent(
-          error_Message || "Payment failed or cancelled"
-        )}`
-      : `${FRONTEND_URL}/payment/payment-failed`;
+    /* Confirmed failure */
+    order.payment.status = "FAILED";
+    order.payment.failureReason = p.error_Message || payu?.errorMessage || p.status || "Payment failed";
 
-    console.log(`Redirecting user to: ${redirectUrl}`);
-    return res.redirect(redirectUrl);
+    if ((order.payment.retryCount || 0) >= 1) {
+      // Stock is only taken when a payment succeeds, so there is nothing to restore.
+      order.status = "CANCELLED";
+      order.cancelledBy = "SYSTEM";
+    } else {
+      order.status = "PAYMENT_FAILED";
+    }
+
+    await order.save();
+
+    return failedRedirect(res, order, p.error_Message || "Payment failed or cancelled");
   } catch (error) {
     console.error("PAYU FAILURE HANDLER CRASHED:", error);
+    return failedRedirect(res, null, "Payment failed or cancelled");
+  }
+};
 
-    // Final safety redirect to ensure user is never stuck on a 502/blank page
-    return res.redirect(
-      `${FRONTEND_URL}/payment/payment-failed?error=${encodeURIComponent(
-        error.message || "An unexpected error occurred"
-      )}`
-    );
+/* ======================================================
+   PAYU SERVER-TO-SERVER WEBHOOK
+   Set in PayU Dashboard → Developers → Webhooks for
+   "Payment success" and "Payment failure":
+   https://<your-api-domain>/api/payment/payu-webhook
+   The payload is never trusted directly: PayU is asked for the status.
+====================================================== */
+export const payuWebhook = async (req, res) => {
+  const p = payloadOf(req);
+
+  try {
+    const txnid = p.txnid || p.merchantTransactionId;
+    if (!txnid) return res.status(200).json({ message: "Ignored" });
+
+    const order = await Order.findOne({ orderNumber: orderNumberFromTxnId(txnid) });
+    if (!order) return res.status(200).json({ message: "Order not found" });
+
+    if (order.payment?.status !== "SUCCESS") {
+      await reconcileOrder(order, "PayU webhook");
+    }
+
+    return res.status(200).json({ message: "OK" });
+  } catch (error) {
+    console.error("PAYU WEBHOOK ERROR:", error);
+    // 500 lets PayU retry later.
+    return res.status(500).json({ message: "Webhook failed" });
   }
 };

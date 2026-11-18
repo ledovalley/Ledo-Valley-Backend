@@ -142,6 +142,8 @@ const paymentSchema = new mongoose.Schema(
 
     failureReason: String,
 
+    lastCheckedAt: Date, // last time the status was checked with PayU
+
     retryCount: {
       type: Number,
       default: 0,
@@ -284,6 +286,16 @@ returnInfo: {
     payment: paymentSchema,
 
     shipping: shippingSchema,
+
+    // Who cancelled the order: decides what happens if a payment arrives later.
+    cancelledBy: {
+      type: String,
+      enum: ["CUSTOMER", "ADMIN", "SYSTEM", null],
+      default: null,
+    },
+
+    // Something staff should look at (late payment, stock shortfall, amount mismatch).
+    attentionNote: String,
   },
   {
     timestamps: true,

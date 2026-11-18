@@ -38,6 +38,19 @@ import { errorHandler } from "./middlewares/errorHandler.js";
 
 const app = express();
 
+/* ======================
+   PAYU RETURNS + WEBHOOK
+   Mounted before CORS: PayU and bank pages post here as normal page
+   navigations or server calls, and the CORS allow-list was rejecting
+   some of them, so successful payments were never recorded.
+====================== */
+app.use(
+  "/api",
+  express.urlencoded({ extended: true }),
+  express.json(),
+  paymentRoutes
+);
+
 app.use(
   cors({
     origin: function (origin, callback) {
@@ -116,7 +129,6 @@ app.use("/api/customer/reviews", customerReviewRoutes);
 app.use("/api/public", publicSettingsRoutes);
 
 app.use("/api", shippingRoutes);
-app.use("/api", paymentRoutes);
 
 app.use(errorHandler);
 

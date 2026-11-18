@@ -9,6 +9,7 @@ import {
 } from "../../services/shiprocket.service.js";
 import { generateBulkInvoicePDF } from "../../services/invoice.service.js";
 import { buildOrderQuery, notify, restoreStock } from "../../utils/orderHelpers.js";
+import { reconcileOrder } from "../../services/paymentReconciliation.service.js";
 
 /* ======================================================
    LIST ALL ORDERS (ADMIN)
@@ -296,6 +297,7 @@ export const updateOrderStatus = async (req, res) => {
       }
 
       order.status = "CANCELLED";
+      order.cancelledBy = "ADMIN";
       if (remarks) order.cancellationReason = remarks;
       await order.save();
 
@@ -511,6 +513,39 @@ export const refundCancelledOrder = async (req, res) => {
     console.error("REFUND CANCELLED ORDER ERROR:", error);
     res.status(500).json({
       message: error?.message ? `Failed to refund: ${error.message}` : "Failed to refund",
+    });
+  }
+};
+
+/*
+ * Ask PayU for the real payment status and record it if it succeeded.
+ * For orders showing "pending" or "failed" that were actually paid.
+ */
+export const verifyOrderPayment = async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.orderId);
+    if (!order) return res.status(404).json({ message: "Order not found" });
+
+    if (order.payment?.method === "COD") {
+      return res.status(400).json({ message: "Cash on Delivery orders aren't paid through PayU" });
+    }
+
+    const { result, order: updated, note } = await reconcileOrder(order, "admin PayU check");
+
+    const messages = {
+      paid: "PayU confirms this order was paid. It has been updated.",
+      already_paid: "This order is already recorded as paid.",
+      mismatch: note,
+      pending: "PayU still shows this payment as pending. Check again in a few minutes.",
+      failed: "PayU confirms the payment failed. The customer wasn't charged.",
+      not_found: "PayU has no payment for this order. The customer didn't complete payment.",
+    };
+
+    res.json({ result, message: messages[result] || result, order: updated });
+  } catch (error) {
+    console.error("VERIFY PAYMENT ERROR:", error);
+    res.status(502).json({
+      message: `Couldn't check with PayU: ${error?.message || "unknown error"}`,
     });
   }
 };
