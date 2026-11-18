@@ -1,10 +1,14 @@
 import Order from "../../models/Order.js";
-import Product from "../../models/Product.js";
-import { sendRefundEmail, sendOrderShippedEmail, sendOrderDeliveredEmail, sendOrderConfirmationEmail } from "../../services/email.service.js";
-import { refundPayU } from "../../services/payu.service.js";
-import { createShiprocketOrder } from "../../services/shiprocket.service.js";
-import { assignCourier, requestPickup } from "../../services/shiprocket.service.js";
+import { sendRefundEmail, sendOrderShippedEmail, sendOrderDeliveredEmail } from "../../services/email.service.js";
+import { refundPayU, refundAccepted, refundMessage } from "../../services/payu.service.js";
+import {
+  createShiprocketOrder,
+  assignCourier,
+  requestPickup,
+  cancelShiprocketOrder,
+} from "../../services/shiprocket.service.js";
 import { generateBulkInvoicePDF } from "../../services/invoice.service.js";
+import { buildOrderQuery, notify, restoreStock } from "../../utils/orderHelpers.js";
 
 /* ======================================================
    LIST ALL ORDERS (ADMIN)
@@ -22,40 +26,7 @@ export const listAllOrders = async (req, res) => {
       sort = "newest",
     } = req.query;
 
-    const query = {};
-
-    /* ================= SEARCH ================= */
-
-    if (search) {
-      query.$or = [
-        { orderNumber: { $regex: search, $options: "i" } },
-        { "customerSnapshot.name": { $regex: search, $options: "i" } },
-        { "customerSnapshot.email": { $regex: search, $options: "i" } },
-        { "customerSnapshot.phone": { $regex: search, $options: "i" } },
-      ];
-    }
-
-    /* ================= STATUS FILTER ================= */
-
-    if (status) {
-      query.status = status;
-    }
-
-    if (paymentStatus) {
-      query["payment.status"] = paymentStatus;
-    }
-
-    /* ================= DATE FILTER ================= */
-
-    if (startDate || endDate) {
-      query.createdAt = {};
-      if (startDate) {
-        query.createdAt.$gte = new Date(startDate);
-      }
-      if (endDate) {
-        query.createdAt.$lte = new Date(endDate);
-      }
-    }
+    const query = buildOrderQuery({ search, status, paymentStatus, startDate, endDate });
 
     /* ================= SORT ================= */
 
@@ -107,34 +78,7 @@ export const downloadBulkInvoices = async (req, res) => {
       sort = "newest",
     } = req.query;
 
-    const query = {};
-
-    if (search) {
-      query.$or = [
-        { orderNumber: { $regex: search, $options: "i" } },
-        { "customerSnapshot.name": { $regex: search, $options: "i" } },
-        { "customerSnapshot.email": { $regex: search, $options: "i" } },
-        { "customerSnapshot.phone": { $regex: search, $options: "i" } },
-      ];
-    }
-
-    if (status) {
-      query.status = status;
-    }
-
-    if (paymentStatus) {
-      query["payment.status"] = paymentStatus;
-    }
-
-    if (startDate || endDate) {
-      query.createdAt = {};
-      if (startDate) {
-        query.createdAt.$gte = new Date(startDate);
-      }
-      if (endDate) {
-        query.createdAt.$lte = new Date(endDate);
-      }
-    }
+    const query = buildOrderQuery({ search, status, paymentStatus, startDate, endDate });
 
     let sortOption = { createdAt: -1 };
     if (sort === "oldest") sortOption = { createdAt: 1 };
@@ -184,6 +128,41 @@ export const getOrderById = async (req, res) => {
   }
 };
 
+const ORDER_STATUSES_AFTER_PICKUP = ["PICKUP_SCHEDULED", "PICKED_UP", "SHIPPED", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED"];
+
+/*
+ * Create the Shiprocket order, assign a courier and book pickup.
+ * Each step is saved as soon as it succeeds and skipped if already done,
+ * so if one step fails (e.g. low wallet balance) the admin can simply retry.
+ */
+const bookShipment = async (order) => {
+  if (!order.shipping?.shipmentId) {
+    const shipment = await createShiprocketOrder(order);
+    order.shipping = {
+      ...(order.shipping?.toObject?.() || order.shipping || {}),
+      shiprocketOrderId: String(shipment.order_id),
+      shipmentId: String(shipment.shipment_id),
+      status: "CREATED",
+    };
+    await order.save();
+  }
+
+  if (!order.shipping.awbCode) {
+    const awbResponse = await assignCourier(order.shipping.shipmentId);
+    order.shipping.awbCode = awbResponse?.response?.awb_code || null;
+    order.shipping.courierName =
+      awbResponse?.response?.courier_name || order.shipping.courierName || null;
+    if (order.shipping.status === "CREATED") order.shipping.status = "AWB_ASSIGNED";
+    await order.save();
+  }
+
+  if (!ORDER_STATUSES_AFTER_PICKUP.includes(order.shipping.status)) {
+    await requestPickup(order.shipping.shipmentId);
+    order.shipping.status = "PICKUP_SCHEDULED";
+    order.shipping.pickupScheduledAt = new Date();
+  }
+};
+
 export const updateOrderStatus = async (req, res) => {
   try {
     const { orderId } = req.params;
@@ -218,58 +197,39 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
+    // Refunds after a return go through completeRefund, which pays the customer back.
+    if (status === "REFUNDED") {
+      return res.status(400).json({
+        message: "Use Complete refund to refund a returned order.",
+      });
+    }
+
+    let emailToSend = null;
+
     /* =====================================================
-       READY TO SHIP
-       → Create Shiprocket Order
-       → Generate AWB
+       READY TO SHIP → book Shiprocket shipment + pickup
     ===================================================== */
     if (status === "READY_TO_SHIP") {
-
       if (order.payment.status !== "SUCCESS" && order.payment.method !== "COD") {
         return res.status(400).json({
           message: "Cannot ship unpaid order (except COD)",
         });
       }
 
-      if (!order.shipping?.shipmentId) {
-
-        // 1️⃣ Create Order
-        const shipment = await createShiprocketOrder(order);
-
-        // 2️⃣ Save immediately to prevent duplication
-        order.shipping = {
-          shiprocketOrderId: shipment.order_id,
-          shipmentId: shipment.shipment_id,
-          status: "CREATED",
-        };
-
-        await order.save();
-
-        // 3️⃣ Assign AWB
-        const awbResponse = await assignCourier(
-          shipment.shipment_id
-        );
-
-        order.shipping.awbCode =
-          awbResponse?.response?.awb_code || null;
-
-        order.shipping.courierName =
-          awbResponse?.response?.courier_name || null;
-
-        // 4️⃣ Request Pickup (idempotent-safe)
-        await requestPickup(shipment.shipment_id);
-
-        order.shipping.status = "PICKUP_SCHEDULED";
-        order.shipping.pickupScheduledAt = new Date();
+      try {
+        await bookShipment(order);
+      } catch (error) {
+        // Whatever succeeded is already saved; the order stays in its current status.
+        return res.status(502).json({
+          message: `${error.message}. Fix this in Shiprocket if needed, then click Book pickup again.`,
+        });
       }
     }
 
     /* =====================================================
-       SHIPPED (Manual override only)
-       Webhook should normally handle this
+       SHIPPED (manual override; the webhook normally does this)
     ===================================================== */
     if (status === "SHIPPED") {
-
       if (!order.shipping?.shipmentId) {
         return res.status(400).json({
           message: "Shipment not created yet",
@@ -277,82 +237,82 @@ export const updateOrderStatus = async (req, res) => {
       }
 
       order.shipping.status = "SHIPPED";
-      order.shipping.shippedAt = new Date();
-
-      if (order.customerSnapshot?.email) {
-        await sendOrderShippedEmail(order);
-      }
+      order.shipping.shippedAt = order.shipping.shippedAt || new Date();
+      emailToSend = sendOrderShippedEmail;
     }
 
     /* =====================================================
-       DELIVERED (Manual override)
-       Webhook normally handles this
+       DELIVERED (manual override; the webhook normally does this)
     ===================================================== */
     if (status === "DELIVERED") {
-
       if (!order.shipping) order.shipping = {};
 
       order.shipping.status = "DELIVERED";
       order.shipping.deliveredAt = new Date();
 
-      if (order.customerSnapshot?.email) {
-        await sendOrderDeliveredEmail(order);
+      if (order.payment?.method === "COD" && order.payment?.status !== "SUCCESS") {
+        order.payment.status = "SUCCESS";
+        order.payment.paidAt = new Date();
       }
+
+      emailToSend = sendOrderDeliveredEmail;
     }
 
     /* =====================================================
        CANCEL
+       1. Cancel the Shiprocket shipment (if pickup was booked)
+       2. Refund if paid — saved immediately so it can never run twice
+       3. Put the items back in stock (paid online orders only)
     ===================================================== */
     if (status === "CANCELLED") {
-
-      if (["SHIPPED", "DELIVERED"].includes(order.status)) {
-        return res.status(400).json({
-          message: "Cannot cancel shipped/delivered order",
-        });
+      if (order.shipping?.shiprocketOrderId && order.shipping.status !== "CANCELLED") {
+        try {
+          await cancelShiprocketOrder(order.shipping.shiprocketOrderId);
+        } catch (error) {
+          return res.status(502).json({
+            message: `${error.message}. Cancel it in your Shiprocket dashboard, then try again.`,
+          });
+        }
+        order.shipping.status = "CANCELLED";
+        await order.save();
       }
 
-      /* Refund if already paid */
-      if (order.payment.status === "SUCCESS") {
+      let refunded = false;
+      // Stock is only taken when an online payment succeeds (payment.controller),
+      // so only paid online orders have stock to give back.
+      const stockWasTaken = order.payment.status === "SUCCESS" && order.payment.method !== "COD";
 
+      if (stockWasTaken) {
         const refundResponse = await refundPayU(order);
 
-        if (String(refundResponse.status) !== "1") {
+        if (!refundAccepted(refundResponse)) {
           return res.status(400).json({
-            message: "Refund failed. Cannot cancel order.",
+            message: `Refund failed, so the order was not cancelled: ${refundMessage(refundResponse)}`,
           });
         }
 
         order.payment.status = "REFUNDED";
+        refunded = true;
       }
 
-      /* Restore stock */
-      for (const item of order.items) {
-        const product = await Product.findById(item.productId);
-        const variant = product?.variants.id(item.variantId);
+      order.status = "CANCELLED";
+      if (remarks) order.cancellationReason = remarks;
+      await order.save();
 
-        if (variant) {
-          variant.stock += item.quantity;
-          variant.availability =
-            variant.stock > 0 &&
-            variant.status === "ACTIVE" &&
-            product.status === "ACTIVE";
+      if (stockWasTaken) await restoreStock(order);
 
-          await product.save();
-        }
-      }
+      if (refunded) await notify(sendRefundEmail, order, "REFUND EMAIL");
 
-      if (order.customerSnapshot?.email) {
-        await sendRefundEmail(order);
-      }
-      
-      if (remarks) {
-        order.cancellationReason = remarks;
-      }
+      return res.json({
+        message: refunded ? "Order cancelled and refund started" : "Order cancelled",
+        order,
+      });
     }
 
     order.status = status;
-
     await order.save();
+
+    if (emailToSend) await notify(emailToSend, order, `${status} EMAIL`);
 
     res.json({
       message: "Order updated",
@@ -362,15 +322,21 @@ export const updateOrderStatus = async (req, res) => {
   } catch (error) {
     console.error("UPDATE ORDER ERROR:", error);
     res.status(500).json({
-      message: "Failed to update order",
+      message: error?.message ? `Failed to update order: ${error.message}` : "Failed to update order",
     });
   }
 };
+
+const PAYMENT_STATUSES = ["PENDING", "SUCCESS", "FAILED", "REFUND_PENDING", "REFUNDED"];
 
 export const updatePaymentStatus = async (req, res) => {
   try {
     const { orderId } = req.params;
     const { status } = req.body;
+
+    if (!PAYMENT_STATUSES.includes(status)) {
+      return res.status(400).json({ message: "Invalid payment status" });
+    }
 
     const order = await Order.findById(orderId);
 
@@ -417,6 +383,7 @@ export const approveReturn = async (req, res) => {
       });
     }
 
+    if (!order.returnInfo) order.returnInfo = {};
     order.status = "RETURN_APPROVED";
     order.returnInfo.status = "APPROVED";
     order.returnInfo.approvedAt = new Date();
@@ -435,6 +402,38 @@ export const approveReturn = async (req, res) => {
   }
 };
 
+export const rejectReturn = async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { remarks } = req.body || {};
+
+    const order = await Order.findById(orderId);
+
+    if (!order || order.status !== "RETURN_REQUESTED") {
+      return res.status(400).json({
+        message: "Invalid return request",
+      });
+    }
+
+    if (!remarks || !String(remarks).trim()) {
+      return res.status(400).json({ message: "Please give a reason for rejecting the return" });
+    }
+
+    if (!order.returnInfo) order.returnInfo = {};
+    order.status = "RETURN_REJECTED";
+    order.returnInfo.status = "REJECTED";
+    order.returnInfo.rejectedAt = new Date();
+    order.returnInfo.rejectionReason = String(remarks).trim();
+
+    await order.save();
+
+    res.json({ message: "Return rejected" });
+  } catch (error) {
+    console.error("REJECT RETURN ERROR:", error);
+    res.status(500).json({ message: "Failed to reject return" });
+  }
+};
+
 export const completeRefund = async (req, res) => {
   try {
     const { orderId } = req.params;
@@ -449,39 +448,22 @@ export const completeRefund = async (req, res) => {
 
     const refundResponse = await refundPayU(order);
 
-    if (String(refundResponse.status) !== "1") {
+    if (!refundAccepted(refundResponse)) {
       return res.status(400).json({
-        message: "Refund failed",
+        message: `Refund failed: ${refundMessage(refundResponse)}`,
       });
     }
 
-    /* Restore stock */
-    for (const item of order.items) {
-      const product = await Product.findById(item.productId);
-      const variant = product?.variants.id(item.variantId);
-
-      if (variant) {
-        variant.stock += item.quantity;
-
-        variant.availability =
-          variant.stock > 0 &&
-          variant.status === "ACTIVE" &&
-          product.status === "ACTIVE";
-
-        await product.save();
-      }
-    }
-
+    // Save straight away so a later error can never trigger a second refund.
+    if (!order.returnInfo) order.returnInfo = {};
     order.payment.status = "REFUNDED";
     order.status = "REFUNDED";
     order.returnInfo.status = "COMPLETED";
     order.returnInfo.refundedAt = new Date();
-
     await order.save();
 
-    if (order.customerSnapshot?.email) {
-      await sendRefundEmail(order);
-    }
+    await restoreStock(order);
+    await notify(sendRefundEmail, order, "REFUND EMAIL");
 
     res.json({
       message: "Refund completed",
@@ -490,7 +472,45 @@ export const completeRefund = async (req, res) => {
   } catch (error) {
     console.error("REFUND ERROR:", error);
     res.status(500).json({
-      message: "Failed to process refund",
+      message: error?.message ? `Failed to process refund: ${error.message}` : "Failed to process refund",
+    });
+  }
+};
+
+/*
+ * Refund an order the customer cancelled themselves.
+ * Customer cancellations mark paid orders REFUND_PENDING but don't refund.
+ */
+export const refundCancelledOrder = async (req, res) => {
+  try {
+    const { orderId } = req.params;
+
+    const order = await Order.findById(orderId);
+
+    if (!order || order.status !== "CANCELLED" || order.payment?.status !== "REFUND_PENDING") {
+      return res.status(400).json({
+        message: "This order has no pending refund",
+      });
+    }
+
+    const refundResponse = await refundPayU(order);
+
+    if (!refundAccepted(refundResponse)) {
+      return res.status(400).json({
+        message: `Refund failed: ${refundMessage(refundResponse)}`,
+      });
+    }
+
+    order.payment.status = "REFUNDED";
+    await order.save();
+
+    await notify(sendRefundEmail, order, "REFUND EMAIL");
+
+    res.json({ message: "Refund started", order });
+  } catch (error) {
+    console.error("REFUND CANCELLED ORDER ERROR:", error);
+    res.status(500).json({
+      message: error?.message ? `Failed to refund: ${error.message}` : "Failed to refund",
     });
   }
 };

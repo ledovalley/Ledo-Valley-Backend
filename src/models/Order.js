@@ -165,6 +165,7 @@ const shippingSchema = new mongoose.Schema(
       default: null,
     },
 
+    pickupScheduledAt: Date,
     shippedAt: Date,
     deliveredAt: Date,
   },
@@ -214,6 +215,9 @@ returnInfo: {
     default: "NONE",
   },
   refundAmount: Number,
+  approvedAt: Date,
+  rejectedAt: Date,
+  rejectionReason: String,
   refundedAt: Date,
 },
 

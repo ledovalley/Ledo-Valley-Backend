@@ -99,14 +99,16 @@ export const cancelMyOrder = async (req, res) => {
             throw new Error("Order not found");
         }
 
-        if (
-            ["READY_TO_SHIP", "SHIPPED", "DELIVERED"].includes(order.status)
-        ) {
-            throw new Error("Order cannot be cancelled now");
-        }
-
         if (order.status === "CANCELLED") {
             throw new Error("Order already cancelled");
+        }
+
+        // Only orders that haven't been handed to the courier can be cancelled
+        // (previously returns and refunds could also be "cancelled" here).
+        if (
+            !["PLACED", "PAYMENT_PENDING", "PAYMENT_SUCCESS"].includes(order.status)
+        ) {
+            throw new Error("Order cannot be cancelled now");
         }
 
         order.status = "CANCELLED";
@@ -141,6 +143,7 @@ export const cancelMyOrder = async (req, res) => {
                 }
             }
 
+            // Staff refund this from the admin ("Refunds to process").
             order.payment.status = "REFUND_PENDING";
         }
 

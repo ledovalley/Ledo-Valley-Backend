@@ -274,12 +274,37 @@ export const updateVariant = async (req, res) => {
       variant.sellingPrice = parsedPrice;
     }
 
+    if (req.body.costPrice !== undefined) {
+      const parsedCost = Number(req.body.costPrice);
+      if (isNaN(parsedCost) || parsedCost < 0) {
+        return res.status(400).json({ message: "Invalid cost price" });
+      }
+      variant.costPrice = parsedCost;
+    }
+
+    if (req.body.weight !== undefined) {
+      const parsedWeight =
+        typeof req.body.weight === "string"
+          ? JSON.parse(req.body.weight)
+          : req.body.weight;
+      const value = Number(parsedWeight?.value);
+      if (!value || value <= 0 || !["g", "kg"].includes(parsedWeight?.unit)) {
+        return res.status(400).json({ message: "Invalid weight" });
+      }
+      variant.weight = { value, unit: parsedWeight.unit };
+    }
+
     if (req.body.discount !== undefined) {
       const parsedDiscount =
         typeof req.body.discount === "string"
           ? JSON.parse(req.body.discount)
           : req.body.discount;
-      variant.discount = parsedDiscount;
+      const type = parsedDiscount?.type === "FLAT" ? "FLAT" : "PERCENT";
+      const value = Number(parsedDiscount?.value || 0);
+      if (isNaN(value) || value < 0 || (type === "PERCENT" && value > 100)) {
+        return res.status(400).json({ message: "Invalid discount" });
+      }
+      variant.discount = { type, value };
     }
 
     variant.finalPrice = calculateFinalPrice(
@@ -301,7 +326,10 @@ export const updateVariant = async (req, res) => {
     });
   } catch (error) {
     console.error("UPDATE VARIANT ERROR:", error);
-    res.status(500).json({ message: "Failed to update variant" });
+    const isBadJson = error instanceof SyntaxError;
+    res.status(isBadJson ? 400 : 500).json({
+      message: isBadJson ? "Invalid weight or discount data" : "Failed to update variant",
+    });
   }
 };
 

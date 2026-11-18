@@ -1,6 +1,21 @@
 import axios from "axios";
 
 /* ======================================================
+   ERROR DETAIL
+   Keep Shiprocket's own message (e.g. "Insufficient wallet
+   balance", "Pincode not serviceable") so staff can act on it.
+====================================================== */
+const shiprocketDetail = (error) => {
+  const d = error?.response?.data;
+  if (!d) return error?.message || "";
+  if (typeof d === "string") return d;
+  const fieldErrors = d.errors
+    ? Object.values(d.errors).flat().join(", ")
+    : "";
+  return [d.message, fieldErrors].filter(Boolean).join(" — ") || JSON.stringify(d);
+};
+
+/* ======================================================
    TOKEN CACHE
 ====================================================== */
 let cachedToken = null;
@@ -123,7 +138,7 @@ export const createShiprocketOrder = async (order) => {
     const payload = {
       order_id: order.orderNumber,
       order_date: new Date().toISOString().split("T")[0],
-      pickup_location: "Home",
+      pickup_location: process.env.SHIPROCKET_PICKUP_LOCATION || "Home",
 
       billing_customer_name: firstName,
       billing_last_name: lastName, // 🔥 REQUIRED FIX
@@ -136,7 +151,7 @@ export const createShiprocketOrder = async (order) => {
       billing_state: order.shippingAddress.state,
       billing_country: "India",
       billing_email: order.customerSnapshot.email,
-      billing_phone: order.shippingAddress.phone,
+      billing_phone: order.shippingAddress.phone || order.customerSnapshot?.phone,
 
       shipping_is_billing: true,
       order_items: items,
@@ -172,7 +187,7 @@ export const createShiprocketOrder = async (order) => {
       "SHIPROCKET ORDER ERROR:",
       error.response?.data || error.message
     );
-    throw new Error("Shiprocket order creation failed");
+    throw new Error(`Shiprocket order creation failed: ${shiprocketDetail(error)}`);
   }
 };
 
@@ -217,7 +232,7 @@ export const assignCourier = async (shipmentId) => {
         awb_assign_status: 1,
         response: {
           awb_code: existingAwb,
-          courier_name: "Already Assigned",
+          courier_name: null, // unknown here; the webhook fills it in
         },
       };
     }
@@ -234,7 +249,7 @@ export const assignCourier = async (shipmentId) => {
       "SHIPROCKET AWB ERROR:",
       error.response?.data || error.message
     );
-    throw new Error("AWB generation failed");
+    throw new Error(`Courier/AWB assignment failed: ${shiprocketDetail(error)}`);
   }
 };
 
@@ -288,6 +303,40 @@ export const requestPickup = async (shipmentId) => {
       "SHIPROCKET PICKUP ERROR:",
       error.response?.data || error.message
     );
-    throw new Error("Pickup scheduling failed");
+    throw new Error(`Pickup request failed: ${shiprocketDetail(error)}`);
+  }
+};
+
+/* ======================================================
+   CANCEL SHIPROCKET ORDER
+   Used when an order is cancelled after pickup was booked,
+   so the courier doesn't still collect the parcel.
+====================================================== */
+export const cancelShiprocketOrder = async (shiprocketOrderId) => {
+  try {
+    const token = await getShiprocketToken();
+
+    const response = await axios.post(
+      "https://apiv2.shiprocket.in/v1/external/orders/cancel",
+      { ids: [Number(shiprocketOrderId) || shiprocketOrderId] },
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    return response.data;
+  } catch (error) {
+    const detail = shiprocketDetail(error);
+
+    // Already cancelled in Shiprocket → nothing left to do.
+    if (/already\s+cancel/i.test(detail)) {
+      return { message: "Already cancelled" };
+    }
+
+    console.error("SHIPROCKET CANCEL ERROR:", error.response?.data || error.message);
+    throw new Error(`Couldn't cancel the Shiprocket shipment: ${detail}`);
   }
 };
