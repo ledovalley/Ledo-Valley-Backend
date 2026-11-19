@@ -35,8 +35,12 @@ import publicSettingsRoutes from "./routes/customer/public.routes.js";
 import shippingRoutes from "./routes/shipping.routes.js";
 import paymentRoutes from "./routes/customer/payment.routes.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
+import { compressJson } from "./middlewares/compressJson.js";
 
 const app = express();
+
+// Smaller JSON responses (see middlewares/compressJson.js).
+app.use(compressJson);
 
 /* ======================
    PAYU RETURNS + WEBHOOK
