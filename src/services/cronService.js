@@ -2,6 +2,7 @@ import cron from "node-cron";
 import Order from "../models/Order.js";
 import { reconcileRecentPayments } from "./paymentReconciliation.service.js";
 import { sendDailySummary } from "./ownerAlerts.service.js";
+import { sendCartReminders } from "./cartReminder.service.js";
 
 /**
  * CRON SERVICE
@@ -56,6 +57,11 @@ export const initCronJobs = () => {
             console.error("CRON JOB ERROR (Auto-cancellation):", error);
         }
     });
+
+    // Every hour (at :20): one reminder for carts left unused for 24 hours.
+    cron.schedule("20 * * * *", () =>
+        sendCartReminders().catch((e) => console.error("CART REMINDER JOB ERROR:", e?.message || e))
+    );
 
     // Every day at 8:00 AM India time: yesterday's summary + what to pack.
     cron.schedule(

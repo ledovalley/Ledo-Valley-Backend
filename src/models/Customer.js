@@ -153,6 +153,11 @@ const customerSchema = new mongoose.Schema(
 
     cart: [cartItemSchema],
 
+    // Abandoned-cart reminder: when the cart last changed, and when the
+    // one reminder for that cart was sent.
+    cartUpdatedAt: Date,
+    cartReminderSentAt: Date,
+
     addresses: [addressSchema],
   },
   {

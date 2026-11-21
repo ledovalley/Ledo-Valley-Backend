@@ -146,6 +146,9 @@ export const addToCart = async (req, res) => {
       });
     }
 
+    // For the abandoned-cart reminder: note when the cart last changed.
+    customer.cartUpdatedAt = new Date();
+    customer.cartReminderSentAt = null;
     await customer.save();
     await populateCart(customer);
 
@@ -203,6 +206,9 @@ export const updateCartItem = async (req, res) => {
 
     item.quantity = quantity;
 
+    // For the abandoned-cart reminder: note when the cart last changed.
+    customer.cartUpdatedAt = new Date();
+    customer.cartReminderSentAt = null;
     await customer.save();
     await populateCart(customer);
 
@@ -238,6 +244,9 @@ export const removeCartItem = async (req, res) => {
         )
     );
 
+    // For the abandoned-cart reminder: note when the cart last changed.
+    customer.cartUpdatedAt = new Date();
+    customer.cartReminderSentAt = null;
     await customer.save();
     await populateCart(customer);
 
@@ -265,6 +274,9 @@ export const clearCart = async (req, res) => {
 
     customer.cart = [];
 
+    // For the abandoned-cart reminder: note when the cart last changed.
+    customer.cartUpdatedAt = new Date();
+    customer.cartReminderSentAt = null;
     await customer.save();
 
     res.json({
