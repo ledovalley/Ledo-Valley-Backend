@@ -204,6 +204,8 @@ export const listProducts = async (req, res) => {
           reviews: 0,
           filteredVariants: 0,
           sortPrice: 0,
+          // Purchase prices are private.
+          "variants.costPrice": 0,
         },
       },
     ];
@@ -286,9 +288,10 @@ export const getSingleProduct = async (req, res) => {
       featured: product.featured,
       rating: product.rating,
       reviewCount: product.reviewCount,
-      reviews: product.reviews.filter(
-        (r) => r.status === "VISIBLE"
-      ),
+      // Reviewers' email and phone are private.
+      reviews: product.reviews
+        .filter((r) => r.status === "VISIBLE")
+        .map(({ email, phone, customerId, orderId, ...publicFields }) => publicFields),
 
       variants: variants.map((v) => ({
         _id: v._id,

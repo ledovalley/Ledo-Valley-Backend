@@ -319,8 +319,10 @@ export const getTestimonials = async (req, res) => {
     products.forEach(product => {
       product.reviews.forEach(review => {
         if (review.isTestimonial && review.status === "VISIBLE") {
+          // Public endpoint: leave out the reviewer's email and phone.
+          const { email, phone, customerId, orderId, ...publicFields } = review;
           testimonials.push({
-            ...review,
+            ...publicFields,
             productName: product.name,
           });
         }
