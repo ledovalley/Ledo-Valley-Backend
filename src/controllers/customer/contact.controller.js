@@ -1,4 +1,5 @@
 import ContactInquiry from "../../models/ContactInquiry.js";
+import { sendNewInquiryAlert } from "../../services/ownerAlerts.service.js";
 
 export const createInquiry = async (req, res) => {
     try {
@@ -25,6 +26,9 @@ export const createInquiry = async (req, res) => {
             subject,
             message,
         });
+
+        // Email the owner (never blocks or fails the form).
+        sendNewInquiryAlert(inquiry).catch(() => {});
 
         res.status(201).json({
             message: "Inquiry submitted successfully",

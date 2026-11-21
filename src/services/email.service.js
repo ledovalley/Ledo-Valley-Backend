@@ -53,6 +53,22 @@ const sendEmail = async ({ to, subject, html }) => {
   }
 };
 
+/* Send a ready-made HTML email (used for owner alerts, summaries, reminders). */
+export const sendHtmlEmail = async ({ to, subject, html }) => {
+  const recipients = []
+    .concat(to || [])
+    .flatMap((t) => String(t).split(","))
+    .map((t) => t.trim())
+    .filter(Boolean);
+  for (const email of recipients) {
+    await sendEmail({ to: email, subject, html });
+  }
+};
+
+/* Public tracking page for an AWB number. */
+export const trackingUrlFor = (awb) =>
+  awb ? `https://shiprocket.co/tracking/${encodeURIComponent(awb)}` : null;
+
 /* ======================================================
    VERIFY ACCOUNT EMAIL
 ====================================================== */
@@ -99,10 +115,16 @@ export const sendOrderShippedEmail = async (order) => {
   if (!order?.customerSnapshot?.email) return;
 
   const template = loadTemplate("order-shipped.html");
+  const awb = order.shipping?.awbCode;
+  const trackUrl = trackingUrlFor(awb);
+  const ordersUrl = `${(env.FRONTEND_URL || "https://www.ledovalley.com").replace(/\/$/, "")}/account/orders/${order._id}`;
 
   const html = template
     .replace(/{{ORDER_NUMBER}}/g, order.orderNumber)
-    .replace(/{{AWB}}/g, order.shipping?.awbCode || "N/A");
+    .replace(/{{AWB}}/g, awb || "Will be shared soon")
+    .replace(/{{COURIER}}/g, order.shipping?.courierName || "Our courier partner")
+    .replace(/{{TRACK_URL}}/g, trackUrl || ordersUrl)
+    .replace(/{{TRACK_LABEL}}/g, trackUrl ? "Track your parcel" : "View your order");
 
   await sendEmail({
     to: order.customerSnapshot.email,

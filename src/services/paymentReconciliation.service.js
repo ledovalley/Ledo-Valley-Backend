@@ -4,6 +4,7 @@ import Customer from "../models/Customer.js";
 import Coupon from "../models/Coupon.js";
 import { verifyPayUPayments } from "./payu.service.js";
 import { sendOrderConfirmationEmail } from "./email.service.js";
+import { sendNewOrderAlert } from "./ownerAlerts.service.js";
 
 /*
  * One place that records a successful PayU payment, used by:
@@ -154,6 +155,9 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
       console.error("CONFIRMATION EMAIL FAILED:", flipped.orderNumber, error?.message || error)
     );
   }
+
+  // Tell the owner (never blocks or fails the payment).
+  sendNewOrderAlert(flipped).catch(() => {});
 
   console.log(`PAYMENT RECORDED: ${flipped.orderNumber} via ${source}`);
   return { changed: true, order: flipped, note };

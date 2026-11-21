@@ -1,6 +1,7 @@
 import cron from "node-cron";
 import Order from "../models/Order.js";
 import { reconcileRecentPayments } from "./paymentReconciliation.service.js";
+import { sendDailySummary } from "./ownerAlerts.service.js";
 
 /**
  * CRON SERVICE
@@ -55,6 +56,13 @@ export const initCronJobs = () => {
             console.error("CRON JOB ERROR (Auto-cancellation):", error);
         }
     });
+
+    // Every day at 8:00 AM India time: yesterday's summary + what to pack.
+    cron.schedule(
+        "0 8 * * *",
+        () => sendDailySummary().catch((e) => console.error("DAILY SUMMARY ERROR:", e?.message || e)),
+        { timezone: "Asia/Kolkata" }
+    );
 
     console.log("Cron jobs initialized successfully.");
 };
