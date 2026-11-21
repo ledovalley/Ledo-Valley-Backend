@@ -94,6 +94,71 @@ export const listProducts = async (req, res) => {
       productMatch.$and = filterPipeline;
     }
 
+    /* =====================
+       VARIANT FILTER
+       Used for both the product list and the total, so the total
+       (and page count) matches the filtered list.
+       Weight is compared in grams, so "1000 g" also matches a
+       variant saved as "1 kg".
+    ===================== */
+    const weightInGrams =
+      weight !== undefined && weight !== ""
+        ? Number(weight) * (String(unit || "g").toLowerCase() === "kg" ? 1000 : 1)
+        : null;
+
+    const variantCond = {
+      $and: [
+        { $eq: ["$$variant.status", "ACTIVE"] },
+
+        available === "true"
+          ? { $eq: ["$$variant.availability", true] }
+          : true,
+
+        available === "true"
+          ? { $gt: ["$$variant.stock", 0] }
+          : true,
+
+        minPrice
+          ? { $gte: ["$$variant.finalPrice", Number(minPrice)] }
+          : true,
+
+        maxPrice
+          ? { $lte: ["$$variant.finalPrice", Number(maxPrice)] }
+          : true,
+
+        weightInGrams !== null && Number.isFinite(weightInGrams)
+          ? {
+              $eq: [
+                {
+                  $round: [
+                    {
+                      $multiply: [
+                        "$$variant.weight.value",
+                        { $cond: [{ $eq: ["$$variant.weight.unit", "kg"] }, 1000, 1] },
+                      ],
+                    },
+                    3,
+                  ],
+                },
+                Math.round(weightInGrams * 1000) / 1000,
+              ],
+            }
+          : true,
+      ],
+    };
+
+    const filterVariantsStage = {
+      $addFields: {
+        filteredVariants: {
+          $filter: {
+            input: "$variants",
+            as: "variant",
+            cond: variantCond,
+          },
+        },
+      },
+    };
+
     /* ======================================================
        AGGREGATION PIPELINE
     ====================================================== */
@@ -101,53 +166,7 @@ export const listProducts = async (req, res) => {
       { $match: productMatch },
 
       /* ---------- Filter Variants ---------- */
-      {
-        $addFields: {
-          filteredVariants: {
-            $filter: {
-              input: "$variants",
-              as: "variant",
-              cond: {
-                $and: [
-                  { $eq: ["$$variant.status", "ACTIVE"] },
-
-                  available === "true"
-                    ? { $eq: ["$$variant.availability", true] }
-                    : true,
-
-                  available === "true"
-                    ? { $gt: ["$$variant.stock", 0] }
-                    : true,
-
-                  minPrice
-                    ? { $gte: ["$$variant.finalPrice", Number(minPrice)] }
-                    : true,
-
-                  maxPrice
-                    ? { $lte: ["$$variant.finalPrice", Number(maxPrice)] }
-                    : true,
-
-                  weight && unit
-                    ? {
-                        $and: [
-                          {
-                            $eq: [
-                              "$$variant.weight.value",
-                              Number(weight),
-                            ],
-                          },
-                          {
-                            $eq: ["$$variant.weight.unit", unit],
-                          },
-                        ],
-                      }
-                    : true,
-                ],
-              },
-            },
-          },
-        },
-      },
+      filterVariantsStage,
 
       /* ---------- Remove products with no variants ---------- */
       {
@@ -198,21 +217,7 @@ export const listProducts = async (req, res) => {
     /* ---------- Correct Total Count (after filters) ---------- */
     const countPipeline = [
       { $match: productMatch },
-      {
-        $addFields: {
-          filteredVariants: {
-            $filter: {
-              input: "$variants",
-              as: "variant",
-              cond: {
-                $and: [
-                  { $eq: ["$$variant.status", "ACTIVE"] },
-                ],
-              },
-            },
-          },
-        },
-      },
+      filterVariantsStage,
       {
         $match: {
           "filteredVariants.0": { $exists: true },
