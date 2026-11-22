@@ -78,7 +78,9 @@ const findOrder = async (body) => {
 
 export const shiprocketWebhook = async (req, res) => {
   try {
-    const expectedToken = process.env.SHIPROCKET_WEBHOOK_TOKEN;
+    const expectedToken =
+      process.env.SHIPROCKET_WEBHOOK_TOKEN ||
+      process.env.SHIPROCKET_WEBHOOK_SECRET;
     if (expectedToken) {
       if (req.get("x-api-key") !== expectedToken) {
         return res.status(401).json({ message: "Unauthorized" });
