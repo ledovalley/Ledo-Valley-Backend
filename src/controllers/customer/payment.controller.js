@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import Order from "../../models/Order.js";
 import { env } from "../../config/env.js";
+import { logEvent } from "../../utils/orderHelpers.js";
 import { verifyPayUPayments } from "../../services/payu.service.js";
 import {
   markOrderPaid,
@@ -143,10 +144,12 @@ export const payuFailure = async (req, res) => {
     order.payment.status = "FAILED";
     order.payment.failureReason = p.error_Message || payu?.errorMessage || p.status || "Payment failed";
 
+    logEvent(order, "Payment failed", order.payment.failureReason, "PayU");
     if ((order.payment.retryCount || 0) >= 1) {
       // Stock is only taken when a payment succeeds, so there is nothing to restore.
       order.status = "CANCELLED";
       order.cancelledBy = "SYSTEM";
+      logEvent(order, "Order cancelled automatically", "Second payment attempt failed", "System");
     } else {
       order.status = "PAYMENT_FAILED";
     }

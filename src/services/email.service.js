@@ -30,6 +30,10 @@ const loadTemplate = (templateName) => {
   }
 };
 
+/* Sender and reply address for every email (see config/env.js). */
+const SENDER = { name: env.EMAIL_SENDER_NAME, email: env.EMAIL_SENDER };
+const REPLY_TO = { name: env.EMAIL_SENDER_NAME, email: env.EMAIL_REPLY_TO };
+
 /* ======================================================
    GENERIC SEND EMAIL
 ====================================================== */
@@ -39,10 +43,8 @@ const sendEmail = async ({ to, subject, html }) => {
   try {
     await apiInstance.sendTransacEmail({
       subject,
-      sender: {
-        name: "Ledo Valley",
-        email: env.EMAIL_SENDER || "ledovalley1@gmail.com",
-      },
+      sender: SENDER,
+      replyTo: REPLY_TO,
       to: [{ email: to }],
       htmlContent: html,
     });
@@ -68,6 +70,13 @@ export const sendHtmlEmail = async ({ to, subject, html }) => {
 /* Public tracking page for an AWB number. */
 export const trackingUrlFor = (awb) =>
   awb ? `https://shiprocket.co/tracking/${encodeURIComponent(awb)}` : null;
+
+/* Tracking link for an order: the one staff entered, else Shiprocket's (not for own-courier parcels). */
+export const orderTrackingUrl = (shipping) => {
+  if (shipping?.trackingUrl) return shipping.trackingUrl;
+  if (shipping?.manual) return null;
+  return trackingUrlFor(shipping?.awbCode);
+};
 
 /* ======================================================
    VERIFY ACCOUNT EMAIL
@@ -111,24 +120,46 @@ export const sendOrderConfirmationEmail = async (order) => {
 /* ======================================================
    ORDER SHIPPED
 ====================================================== */
-export const sendOrderShippedEmail = async (order) => {
+export const sendOrderShippedEmail = async (order, { updated = false } = {}) => {
   if (!order?.customerSnapshot?.email) return;
 
   const template = loadTemplate("order-shipped.html");
   const awb = order.shipping?.awbCode;
-  const trackUrl = trackingUrlFor(awb);
+  const trackUrl = orderTrackingUrl(order.shipping);
   const ordersUrl = `${(env.FRONTEND_URL || "https://www.ledovalley.com").replace(/\/$/, "")}/account/orders/${order._id}`;
 
-  const html = template
+  // Sent another way without a tracking number (e.g. delivered by hand): leave the line out.
+  const noTracking = order.shipping?.manual && !awb;
+
+  const base = noTracking
+    ? template.replace(/<p[^>]*>\s*<strong>Tracking number:<\/strong>\s*{{AWB}}\s*<\/p>\s*/g, "")
+    : template;
+
+  const html = base
     .replace(/{{ORDER_NUMBER}}/g, order.orderNumber)
     .replace(/{{AWB}}/g, awb || "Will be shared soon")
     .replace(/{{COURIER}}/g, order.shipping?.courierName || "Our courier partner")
     .replace(/{{TRACK_URL}}/g, trackUrl || ordersUrl)
-    .replace(/{{TRACK_LABEL}}/g, trackUrl ? "Track your parcel" : "View your order");
+    .replace(
+      /{{TRACK_NOTE}}/g,
+      order.shipping?.manual && awb
+        ? " To see where it is, enter the tracking number on the courier's website."
+        : ""
+    )
+    .replace(
+      /{{TRACK_LABEL}}/g,
+      trackUrl
+        ? order.shipping?.manual
+          ? `Track on ${order.shipping?.courierName || "the courier's site"}`
+          : "Track your parcel"
+        : "View your order"
+    );
 
   await sendEmail({
     to: order.customerSnapshot.email,
-    subject: `Order Shipped – ${order.orderNumber}`,
+    subject: updated
+      ? `Updated delivery details – ${order.orderNumber}`
+      : `Order Shipped – ${order.orderNumber}`,
     html,
   });
 };
@@ -156,14 +187,14 @@ export const sendOrderDeliveredEmail = async (order) => {
 /* ======================================================
    REFUND CONFIRMED
 ====================================================== */
-export const sendRefundEmail = async (order) => {
+export const sendRefundEmail = async (order, amount) => {
   if (!order?.customerSnapshot?.email) return;
 
   const template = loadTemplate("refund-confirmed.html");
 
   const html = template
     .replace(/{{ORDER_NUMBER}}/g, order.orderNumber)
-    .replace(/{{AMOUNT}}/g, order.grandTotal.toFixed(2));
+    .replace(/{{AMOUNT}}/g, Number(amount ?? order.returnInfo?.refundAmount ?? order.grandTotal).toFixed(2));
 
   await sendEmail({
     to: order.customerSnapshot.email,
@@ -186,10 +217,8 @@ export const sendBulkNewsletter = async (
     try {
       await apiInstance.sendTransacEmail({
         subject,
-        sender: {
-          name: "Ledo Valley",
-          email: "ledovalley1@gmail.com",
-        },
+        sender: SENDER,
+        replyTo: REPLY_TO,
         to: [{ email: item.email }],
         htmlContent: item.html,
       });

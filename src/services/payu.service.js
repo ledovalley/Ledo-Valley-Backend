@@ -6,7 +6,8 @@ import crypto from "crypto";
  * PayU's postservice API expects form-encoded fields, not JSON.
  * Returns PayU's response; status 1 means the refund was accepted/queued.
  */
-export const refundPayU = async (order) => {
+/* amount: optional, for part refunds (defaults to the order total). */
+export const refundPayU = async (order, amount) => {
   const key = process.env.PAYU_KEY;
   const salt = process.env.PAYU_SALT;
 
@@ -17,7 +18,7 @@ export const refundPayU = async (order) => {
   const command = "cancel_refund_transaction";
   const var1 = order.payment?.payuPaymentId; // mihpayid
   const var2 = `REF${order.orderNumber || ""}${Date.now()}`; // unique refund token
-  const var3 = Number(order.grandTotal).toFixed(2); // refund amount
+  const var3 = Number(amount ?? order.grandTotal).toFixed(2); // refund amount
 
   if (!var1) {
     throw new Error("This order has no PayU payment ID, so it can't be refunded automatically");

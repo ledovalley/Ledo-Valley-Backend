@@ -4,6 +4,58 @@ import Order from "../../models/Order.js";
 /* ======================================================
    LIST CUSTOMERS (ADMIN)
 ====================================================== */
+/*
+ * Orders and spend count only PAID orders, minus refunds. Unpaid
+ * checkouts, failed payments and pending refunds don't count.
+ */
+const PAID_LOOKUP_STATES = ["SUCCESS", "REFUNDED"];
+
+/* Net amount kept from one order (aggregation expression; "$" = the order itself). */
+const netOf = (o) => {
+  const f = (name) => (o === "$" ? `$${name}` : `${o}.${name}`);
+  return {
+  $max: [
+    0,
+    {
+      $subtract: [
+        f("grandTotal"),
+        {
+          $cond: [
+            { $eq: [f("payment.status"), "REFUNDED"] },
+            {
+              $min: [
+                f("grandTotal"),
+                {
+                  $cond: [
+                    { $gt: [{ $size: { $ifNull: [f("creditNotes"), []] } }, 0] },
+                    { $sum: f("creditNotes.amount") },
+                    { $ifNull: [f("returnInfo.refundAmount"), f("grandTotal")] },
+                  ],
+                },
+              ],
+            },
+            0,
+          ],
+        },
+      ],
+    },
+  ],
+};
+};
+
+/* Never send password hashes, codes or tokens to the admin screen. */
+const PRIVATE_FIELDS = {
+  password: 0,
+  emailVerificationToken: 0,
+  emailVerificationTokenExpires: 0,
+  emailVerificationOtp: 0,
+  emailVerificationOtpExpires: 0,
+  resetPasswordOtp: 0,
+  resetPasswordOtpExpires: 0,
+  emailOtpAttempts: 0,
+  resetOtpAttempts: 0,
+};
+
 export const listCustomers = async (req, res) => {
     try {
         const {
@@ -56,6 +108,11 @@ export const listCustomers = async (req, res) => {
                 from: "orders",
                 localField: "_id",
                 foreignField: "customerId",
+                pipeline: [
+                    { $match: { "payment.status": { $in: PAID_LOOKUP_STATES } } },
+                    { $project: { createdAt: 1, net: netOf("$") } },
+                    { $match: { net: { $gt: 0 } } },
+                ],
                 as: "orders",
             },
         });
@@ -65,15 +122,7 @@ export const listCustomers = async (req, res) => {
         pipeline.push({
             $addFields: {
                 totalOrders: { $size: "$orders" },
-                totalSpend: {
-                    $sum: {
-                        $map: {
-                            input: "$orders",
-                            as: "order",
-                            in: "$$order.grandTotal",
-                        },
-                    },
-                },
+                totalSpend: { $round: [{ $sum: "$orders.net" }, 2] },
                 lastOrderDate: { $max: "$orders.createdAt" },
             },
         });
@@ -105,8 +154,8 @@ export const listCustomers = async (req, res) => {
         pipeline.push({
             $project: {
                 orders: 0,
-                emailVerificationToken: 0,
-                emailVerificationTokenExpires: 0,
+                cart: 0,
+                ...PRIVATE_FIELDS,
             },
         });
 
@@ -154,7 +203,7 @@ export const getCustomerProfile = async (req, res) => {
         const skip = (Number(orderPage) - 1) * Number(orderLimit);
 
         const customer = await Customer.findById(id).select(
-            "-emailVerificationToken -emailVerificationTokenExpires"
+            Object.keys(PRIVATE_FIELDS).map((f) => `-${f}`).join(" ")
         );
 
         if (!customer) {
@@ -171,28 +220,31 @@ export const getCustomerProfile = async (req, res) => {
             Order.countDocuments({ customerId: id }),
         ]);
 
+        // Paid orders only, minus refunds (the order list below still shows every order).
         const totalSpendAgg = await Order.aggregate([
-            { $match: { customerId: customer._id } },
+            { $match: { customerId: customer._id, "payment.status": { $in: PAID_LOOKUP_STATES } } },
+            { $project: { createdAt: 1, net: netOf("$") } },
+            { $match: { net: { $gt: 0 } } },
             {
                 $group: {
                     _id: null,
-                    totalSpend: { $sum: "$grandTotal" },
+                    totalSpend: { $sum: "$net" },
+                    paidOrders: { $sum: 1 },
                     lastOrderDate: { $max: "$createdAt" },
                 },
             },
         ]);
 
-        const totalSpend = totalSpendAgg[0]?.totalSpend || 0;
+        const totalSpend = Math.round((totalSpendAgg[0]?.totalSpend || 0) * 100) / 100;
+        const paidOrders = totalSpendAgg[0]?.paidOrders || 0;
         const lastOrderDate = totalSpendAgg[0]?.lastOrderDate || null;
 
         const stats = {
-            totalOrders: totalOrdersCount,
+            totalOrders: paidOrders,
+            allOrders: totalOrdersCount,
             totalSpend,
             lastOrderDate,
-            averageOrderValue:
-                totalOrdersCount > 0
-                    ? totalSpend / totalOrdersCount
-                    : 0,
+            averageOrderValue: paidOrders > 0 ? Math.round((totalSpend / paidOrders) * 100) / 100 : 0,
         };
 
         res.json({

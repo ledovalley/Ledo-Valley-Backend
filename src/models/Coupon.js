@@ -64,6 +64,41 @@ const couponSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+
+    // Only for a customer's first paid order (e.g. a welcome code).
+    firstOrderOnly: {
+      type: Boolean,
+      default: false,
+    },
+
+    // Each customer can use it once.
+    onePerCustomer: {
+      type: Boolean,
+      default: false,
+    },
+
+    // Listed under "Offers" at checkout. Off = private code (influencer,
+    // staff, apology): works when typed in, but isn't shown to anyone.
+    showAtCheckout: {
+      type: Boolean,
+      default: true,
+    },
+
+    // STANDARD = made in admin. REFERRAL_REWARD = created automatically for
+    // one customer (forCustomer); hidden from the admin list and deleted
+    // 30 days after it expires.
+    kind: {
+      type: String,
+      enum: ["STANDARD", "REFERRAL_REWARD"],
+      default: "STANDARD",
+      index: true,
+    },
+    forCustomer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Customer",
+      default: null,
+      index: true,
+    },
   },
   { timestamps: true }
 );

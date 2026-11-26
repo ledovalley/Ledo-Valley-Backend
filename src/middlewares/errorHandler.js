@@ -1,6 +1,20 @@
 import { redact, reportServerError } from "../services/errorAlerts.service.js";
 
 export const errorHandler = (err, req, res, next) => {
+  // Photo uploads: too big / too many files is the visitor's mistake, not a server error.
+  if (err?.name === "MulterError") {
+    if (res.headersSent) return next(err);
+    return res.status(400).json({
+      success: false,
+      message:
+        err.code === "LIMIT_FILE_SIZE"
+          ? "That photo is too large. Please use one under 5 MB."
+          : err.code === "LIMIT_FILE_COUNT"
+          ? "Too many photos in one go."
+          : "That photo couldn't be uploaded.",
+    });
+  }
+
   const status = err.statusCode || err.status || 500;
 
   // Request bodies can hold passwords, OTPs and tokens: never log them as-is.

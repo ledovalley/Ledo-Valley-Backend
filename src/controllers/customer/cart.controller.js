@@ -1,6 +1,9 @@
 import Customer from "../../models/Customer.js";
 import Product from "../../models/Product.js";
 
+/* Most of one pack in a cart (stops typos like 100 instead of 10). */
+const MAX_QTY = 50;
+
 /* ======================================================
    HELPER: Populate Cart
 ====================================================== */
@@ -79,7 +82,12 @@ export const getCart = async (req, res) => {
 ====================================================== */
 export const addToCart = async (req, res) => {
   try {
-    const { productId, variantId, quantity = 1 } = req.body;
+    const { productId, variantId } = req.body;
+    const quantity = req.body.quantity === undefined ? 1 : Number(req.body.quantity);
+
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY) {
+      return res.status(400).json({ message: `Quantity must be a whole number from 1 to ${MAX_QTY}` });
+    }
 
     if (!productId || !variantId) {
       return res.status(400).json({
@@ -130,6 +138,10 @@ export const addToCart = async (req, res) => {
     if (existingItem) {
       const newQty = existingItem.quantity + quantity;
 
+      if (newQty > MAX_QTY) {
+        return res.status(400).json({ message: `You can add up to ${MAX_QTY} of one pack` });
+      }
+
       if (newQty > variant.stock) {
         return res.status(400).json({
           message: "Stock limit exceeded",
@@ -167,11 +179,11 @@ export const addToCart = async (req, res) => {
 export const updateCartItem = async (req, res) => {
   try {
     const { productId, variantId } = req.params;
-    const { quantity } = req.body;
+    const quantity = Number(req.body.quantity);
 
-    if (!quantity || quantity < 1) {
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY) {
       return res.status(400).json({
-        message: "Invalid quantity",
+        message: `Quantity must be a whole number from 1 to ${MAX_QTY}`,
       });
     }
 

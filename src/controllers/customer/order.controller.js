@@ -4,7 +4,9 @@ import Order from "../../models/Order.js";
 import Product from "../../models/Product.js";
 import { env } from "../../config/env.js";
 import { generateInvoicePDF } from "../../services/invoice.service.js";
+import { ensureInvoiceNumber } from "../../services/invoiceNumber.service.js";
 import { reconcileOrder } from "../../services/paymentReconciliation.service.js";
+import { CUSTOMER_HIDDEN_FIELDS, logEvent } from "../../utils/orderHelpers.js";
 
 /* ======================================================
    LIST CUSTOMER ORDERS
@@ -15,6 +17,7 @@ export const listMyOrders = async (req, res) => {
             customerId: req.customer.id,
         })
             .sort({ createdAt: -1 })
+            .select(CUSTOMER_HIDDEN_FIELDS)
             .lean();
 
         res.json(orders);
@@ -60,7 +63,7 @@ export const checkMyPayment = async (req, res) => {
             }
         }
 
-        const fresh = await Order.findById(latest._id).lean();
+        const fresh = await Order.findById(latest._id).select(CUSTOMER_HIDDEN_FIELDS).lean();
         res.json(fresh);
     } catch (error) {
         console.error("CHECK MY PAYMENT ERROR:", error);
@@ -75,7 +78,9 @@ export const getMyOrder = async (req, res) => {
         const order = await Order.findOne({
             _id: orderId,
             customerId: req.customer.id,
-        }).lean();
+        })
+            .select(CUSTOMER_HIDDEN_FIELDS)
+            .lean();
 
         if (!order) {
             return res.status(404).json({
@@ -108,12 +113,13 @@ export const downloadMyInvoice = async (req, res) => {
             });
         }
 
+        await ensureInvoiceNumber(order);
         const pdfBuffer = await generateInvoicePDF(order);
 
         res.setHeader("Content-Type", "application/pdf");
         res.setHeader(
             "Content-Disposition",
-            `attachment; filename="${order.orderNumber}.pdf"`
+            `attachment; filename="Invoice-${String(order.invoice?.number || order.orderNumber).replaceAll("/", "-")}.pdf"`
         );
         res.setHeader("Content-Length", pdfBuffer.length);
 
@@ -191,6 +197,12 @@ export const cancelMyOrder = async (req, res) => {
             order.payment.status = "REFUND_PENDING";
         }
 
+        logEvent(
+            order,
+            "Cancelled by customer",
+            order.payment.status === "REFUND_PENDING" ? "Paid: refund needed" : "",
+            "Customer"
+        );
         await order.save({ session });
 
         await session.commitTransaction();
@@ -289,6 +301,7 @@ export const retryPayment = async (req, res) => {
         order.payment.status = "PENDING";
         order.status = "PAYMENT_PENDING";
         order.payment.retryCount = (order.payment.retryCount || 0) + 1;
+        logEvent(order, "Payment retried", `Attempt ${order.payment.retryCount + 1}`, "Customer");
 
         await order.save();
 
@@ -316,6 +329,14 @@ export const retryPayment = async (req, res) => {
 };
 
 export const requestReturn = async (req, res) => {
+  // Returns are only for quality issues and are handled by email: the customer
+  // writes to us, staff verify, then refund from the admin ("Quality issue refund").
+  if (String(process.env.SELF_SERVICE_RETURNS || "off").toLowerCase() !== "on") {
+    return res.status(403).json({
+      message: `We don't accept returns, except for quality issues. Please email ${process.env.RETURNS_EMAIL || "ledovalley1@gmail.com"} with your order number and photos.`,
+    });
+  }
+
     try {
         const { orderId } = req.params;
         const { reason } = req.body;
@@ -367,6 +388,7 @@ export const requestReturn = async (req, res) => {
             status: "REQUESTED",
             refundAmount: order.grandTotal,
         };
+        logEvent(order, "Return requested", reason, "Customer");
 
         await order.save();
 

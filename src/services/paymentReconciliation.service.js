@@ -5,6 +5,9 @@ import Coupon from "../models/Coupon.js";
 import { verifyPayUPayments } from "./payu.service.js";
 import { sendOrderConfirmationEmail } from "./email.service.js";
 import { sendNewOrderAlert } from "./ownerAlerts.service.js";
+import { noteIfNoCourier } from "./deliveryCoverage.service.js";
+import { assignInvoiceNumber } from "./invoiceNumber.service.js";
+import { historyPush, logEvent } from "../utils/orderHelpers.js";
 
 /*
  * One place that records a successful PayU payment, used by:
@@ -16,7 +19,7 @@ import { sendNewOrderAlert } from "./ownerAlerts.service.js";
  * payment to SUCCESS reduces stock, uses the coupon and sends the email.
  */
 
-/* Every txnid this order has used: LV000512A0, LV000512A1, … */
+/* Every txnid this order has used: ORD100512A0, ORD100512A1, … (older orders: LV000512A0, …) */
 export const orderTxnIds = (order) => {
   const tries = Math.max(0, Number(order?.payment?.retryCount || 0));
   const ids = [];
@@ -44,7 +47,7 @@ const amountsMatch = (paid, expected) =>
  * Record a successful payment.
  * @returns {{ changed: boolean, order, note?: string }}
  */
-export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }) => {
+export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source, by }) => {
   const current = await Order.findById(orderId);
   if (!current) throw new Error("Order not found");
 
@@ -54,7 +57,10 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
 
   if (!amountsMatch(amount, current.grandTotal)) {
     const note = `PayU shows a successful payment of ₹${amount} for ${txnid}, but the order total is ₹${current.grandTotal}. Not marked as paid; please check in PayU.`;
-    await Order.updateOne({ _id: current._id }, { $set: { attentionNote: note } });
+    await Order.updateOne(
+      { _id: current._id },
+      { $set: { attentionNote: note }, $push: historyPush("Payment amount mismatch", note, by || "PayU") }
+    );
     console.error("PAYMENT AMOUNT MISMATCH:", current.orderNumber, { amount, expected: current.grandTotal });
     return { changed: false, order: current, note };
   }
@@ -87,7 +93,14 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
   // Atomic flip: only one caller can move the payment out of PENDING/FAILED.
   const flipped = await Order.findOneAndUpdate(
     { _id: current._id, "payment.status": { $nin: ["SUCCESS", "REFUNDED", "REFUND_PENDING"] } },
-    { $set: update },
+    {
+      $set: update,
+      $push: historyPush(
+        update["payment.status"] === "SUCCESS" ? "Payment received" : "Payment received after cancellation",
+        `₹${amount ?? current.grandTotal} by PayU${mihpayid ? ` (PayU id ${mihpayid})` : ""}, found via ${source}`,
+        by || "PayU"
+      ),
+    },
     { new: true }
   );
 
@@ -99,6 +112,7 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
   if (flipped.payment.status !== "SUCCESS") {
     if (note) {
       flipped.attentionNote = note;
+      logEvent(flipped, "Needs attention", note, "System");
       await flipped.save();
     }
     return { changed: true, order: flipped, note };
@@ -140,6 +154,12 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
   if (flipped.coupon?.code) {
     try {
       await Coupon.findOneAndUpdate({ code: flipped.coupon.code }, { $inc: { usedCount: 1 } });
+      if (flipped.referral?.referrerId) {
+        await Customer.updateOne(
+          { _id: flipped.customerId, referredBy: null },
+          { $set: { referredBy: flipped.referral.referrerId } }
+        ).catch(() => {});
+      }
     } catch (error) {
       console.error("COUPON UPDATE FAILED:", flipped.orderNumber, error?.message || error);
     }
@@ -147,7 +167,15 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
 
   if (note) {
     flipped.attentionNote = note;
+    logEvent(flipped, "Needs attention", note, "System");
     await flipped.save();
+  }
+
+  // GST invoice number (LV000813): only paid orders get one, so the series has no gaps.
+  try {
+    await assignInvoiceNumber(flipped, flipped.payment?.paidAt || new Date());
+  } catch (error) {
+    console.error("INVOICE NUMBER FAILED:", flipped.orderNumber, error?.message || error);
   }
 
   if (flipped.customerSnapshot?.email) {
@@ -156,8 +184,11 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
     );
   }
 
-  // Tell the owner (never blocks or fails the payment).
-  sendNewOrderAlert(flipped).catch(() => {});
+  // In the background: flag pincodes no Shiprocket courier serves (India Post
+  // needed), then tell the owner. Never blocks or fails the payment.
+  noteIfNoCourier(flipped)
+    .catch((error) => console.error("COURIER CHECK FAILED:", flipped.orderNumber, error?.message || error))
+    .finally(() => sendNewOrderAlert(flipped).catch(() => {}));
 
   console.log(`PAYMENT RECORDED: ${flipped.orderNumber} via ${source}`);
   return { changed: true, order: flipped, note };
@@ -167,7 +198,7 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source }
  * Ask PayU about every attempt for this order and record a success if found.
  * @returns {{ result: "paid" | "already_paid" | "pending" | "failed" | "not_found", order, note?, details }}
  */
-export const reconcileOrder = async (order, source = "PayU check") => {
+export const reconcileOrder = async (order, source = "PayU check", by) => {
   const ids = orderTxnIds(order);
   const details = await verifyPayUPayments(ids);
 
@@ -182,6 +213,7 @@ export const reconcileOrder = async (order, source = "PayU check") => {
       mihpayid: d.mihpayid,
       amount: d.amount,
       source,
+      by,
     });
     return {
       result: outcome.changed ? "paid" : outcome.note ? "mismatch" : "already_paid",

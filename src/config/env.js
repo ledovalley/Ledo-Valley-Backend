@@ -18,6 +18,14 @@ export const env = {
 
   BREVO_API_KEY: process.env.BREVO_API_KEY,
 
+  // Who customer emails come from. Use an address on ledovalley.com once the
+  // domain is authenticated in Brevo; with a Gmail address Brevo has to send
+  // as "...@brevosend.com" instead.
+  EMAIL_SENDER: process.env.EMAIL_SENDER || "ledovalley1@gmail.com",
+  EMAIL_SENDER_NAME: process.env.EMAIL_SENDER_NAME || "Ledo Valley",
+  // Where customers' replies go.
+  EMAIL_REPLY_TO: process.env.EMAIL_REPLY_TO || "ledovalley1@gmail.com",
+
   BASE_URL: process.env.BASE_URL,
   FRONTEND_URL: process.env.FRONTEND_URL,
 

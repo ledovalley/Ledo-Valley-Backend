@@ -54,12 +54,15 @@ export const listProducts = async (req, res) => {
     /* =====================
        SEARCH
     ===================== */
-    if (search?.trim()) {
-      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const searchText = typeof search === "string" ? search.trim().slice(0, 60) : "";
+    if (searchText) {
+      const escaped = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filterPipeline.push({
         $or: [
           { name: { $regex: escaped, $options: "i" } },
           { teaType: { $regex: escaped, $options: "i" } },
+          { bestFor: { $regex: escaped, $options: "i" } },
+          { description: { $regex: escaped, $options: "i" } },
           { tags: escaped.toUpperCase() },
         ],
       });

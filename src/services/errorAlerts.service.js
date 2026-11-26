@@ -40,7 +40,7 @@ const routeShape = (url = "") =>
   String(url)
     .split("?")[0]
     .replace(/\/[0-9a-f]{24}(?=\/|$)/gi, "/:id")
-    .replace(/\/LV\d+[A-Z0-9]*(?=\/|$)/g, "/:order")
+    .replace(/\/(?:LV|ORD)\d+[A-Z0-9]*(?=\/|$)/g, "/:order")
     .replace(/\/\d{4,}(?=\/|$)/g, "/:n");
 
 const SECRET_KEYS = /pass|otp|token|secret|hash|salt|card|cvv|authorization|cookie|key$/i;

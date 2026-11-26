@@ -3,6 +3,8 @@ import Order from "../models/Order.js";
 import { reconcileRecentPayments } from "./paymentReconciliation.service.js";
 import { sendDailySummary } from "./ownerAlerts.service.js";
 import { sendCartReminders } from "./cartReminder.service.js";
+import { sendReviewRequests } from "./reviewRequest.service.js";
+import { issueReferralRewards, cleanupExpiredRewards } from "./referral.service.js";
 
 /**
  * CRON SERVICE
@@ -61,6 +63,29 @@ export const initCronJobs = () => {
     // Every hour (at :20): one reminder for carts left unused for 24 hours.
     cron.schedule("20 * * * *", () =>
         sendCartReminders().catch((e) => console.error("CART REMINDER JOB ERROR:", e?.message || e))
+    );
+
+    // Every day at 11:00 AM India time: "How was your tea?" emails.
+    cron.schedule(
+        "0 11 * * *",
+        () => sendReviewRequests().catch((e) => console.error("REVIEW REQUEST JOB ERROR:", e?.message || e)),
+        { timezone: "Asia/Kolkata" }
+    );
+
+    // Every day at 10:30 AM India time: referral rewards that are due, and
+    // removal of reward codes that expired more than 30 days ago.
+    cron.schedule(
+        "30 10 * * *",
+        async () => {
+            try {
+                const { checked, sent } = await issueReferralRewards();
+                const removed = await cleanupExpiredRewards();
+                console.log(`REFERRALS: ${sent} reward(s) sent of ${checked} due; ${removed} old reward code(s) removed.`);
+            } catch (e) {
+                console.error("REFERRAL JOB ERROR:", e?.message || e);
+            }
+        },
+        { timezone: "Asia/Kolkata" }
     );
 
     // Every day at 8:00 AM India time: yesterday's summary + what to pack.

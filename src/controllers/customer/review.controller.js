@@ -1,6 +1,8 @@
 import Product from "../../models/Product.js";
 import Order from "../../models/Order.js";
 import Customer from "../../models/Customer.js";
+import mongoose from "mongoose";
+import cloudinary from "../../services/cloudinary.service.js";
 
 export const addProductReview = async (req, res) => {
   try {
@@ -76,14 +78,50 @@ export const addProductReview = async (req, res) => {
   }
 };
 
+/* Remove a photo that was uploaded with a review we then rejected. */
+const discardUpload = (file) => {
+  if (file?.filename) cloudinary.uploader.destroy(file.filename).catch(() => {});
+};
+
+const MAX_PENDING_GUEST_REVIEWS = 100;
+
 export const addExternalReview = async (req, res) => {
   try {
-    const { productId, variantId, customerName, email, phone, rating, review } = req.body;
+    const { productId, variantId } = req.body;
+    const customerName = String(req.body.customerName || "").trim().slice(0, 80);
+    const email = String(req.body.email || "").trim().toLowerCase().slice(0, 120);
+    const phone = String(req.body.phone || "").replace(/[^\d+]/g, "").slice(0, 15);
+    const rating = Number(req.body.rating);
+    const review = String(req.body.review || "").trim();
+
+    const problem = !mongoose.isValidObjectId(productId)
+      ? "Product not found"
+      : !customerName
+      ? "Please enter your name"
+      : email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      ? "Please check your email address"
+      : !Number.isInteger(rating) || rating < 1 || rating > 5
+      ? "Please choose a rating from 1 to 5 stars"
+      : review.length < 3 || review.length > 2000
+      ? "Please write between 3 and 2000 characters"
+      : null;
+    if (problem) {
+      discardUpload(req.file);
+      return res.status(400).json({ message: problem });
+    }
 
     const product = await Product.findById(productId);
 
     if (!product) {
+      discardUpload(req.file);
       return res.status(404).json({ message: "Product not found" });
+    }
+
+    // Reviews are stored inside the product: don't let spam pile up there.
+    const pendingGuest = product.reviews.filter((r) => r.status === "PENDING" && !r.customerId).length;
+    if (pendingGuest >= MAX_PENDING_GUEST_REVIEWS) {
+      discardUpload(req.file);
+      return res.status(429).json({ message: "We're catching up on reviews for this tea. Please try again in a few days." });
     }
 
     let imagePayload = undefined;
@@ -96,7 +134,7 @@ export const addExternalReview = async (req, res) => {
 
     product.reviews.push({
       productId,
-      variantId: variantId || undefined,
+      variantId: mongoose.isValidObjectId(variantId) ? variantId : undefined,
       customerName,
       email,
       phone,

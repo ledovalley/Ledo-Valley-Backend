@@ -6,6 +6,7 @@ import {
 import { authenticateCustomer } from "../../middlewares/authenticateCustomer.js";
 import { addProductReview, checkReviewEligibility, addExternalReview } from "../../controllers/customer/review.controller.js";
 import { uploadReviewImage } from "../../middlewares/uploadImage.js";
+import { publicFormLimiter } from "../../middlewares/rateLimiter.js";
 
 const router = express.Router();
 
@@ -32,6 +33,7 @@ router.get(
 
 router.post(
   "/reviews/external",
+  publicFormLimiter,
   uploadReviewImage.single("image"),
   addExternalReview
 );

@@ -7,6 +7,7 @@ import {
 } from "../../controllers/customer/review.controller.js";
 import { authenticateCustomer } from "../../middlewares/authenticateCustomer.js";
 import { uploadReviewImage } from "../../middlewares/uploadImage.js";
+import { publicFormLimiter } from "../../middlewares/rateLimiter.js";
 
 const router = express.Router();
 
@@ -27,6 +28,7 @@ router.post(
 // Submit external/guest review (with optional image)
 router.post(
   "/external",
+  publicFormLimiter,
   uploadReviewImage.single("image"),
   addExternalReview
 );

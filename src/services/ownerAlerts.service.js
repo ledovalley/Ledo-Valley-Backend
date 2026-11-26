@@ -1,5 +1,6 @@
 import Order from "../models/Order.js";
 import { sendHtmlEmail } from "./email.service.js";
+import { stockOverview } from "./stock.service.js";
 
 /*
  * Emails to the business owner: every paid order, every website inquiry,
@@ -107,7 +108,7 @@ export const buildDailySummary = async (now = new Date()) => {
   const to = startOfIndiaDay(now);
   const from = new Date(to.getTime() - 24 * 3600 * 1000);
 
-  const [paidToday, toPack, awaitingPickup, returnRequests, refundsPending, attention] = await Promise.all([
+  const [paidToday, toPack, awaitingPickup, returnRequests, refundsPending, attention, stock] = await Promise.all([
     Order.find({ "payment.paidAt": { $gte: from, $lt: to }, "payment.status": { $in: PAID } })
       .select("orderNumber grandTotal items customerSnapshot.name shippingAddress.city")
       .lean(),
@@ -116,7 +117,9 @@ export const buildDailySummary = async (now = new Date()) => {
     Order.countDocuments({ status: "RETURN_REQUESTED" }),
     Order.countDocuments({ status: "CANCELLED", "payment.status": "REFUND_PENDING" }),
     Order.countDocuments({ attentionNote: { $exists: true, $nin: [null, ""] }, createdAt: { $gte: new Date(now - 14 * 86400000) } }),
+    stockOverview(now).catch(() => ({ threshold: 10, rows: [] })),
   ]);
+  const lowStock = stock.rows.filter((r) => r.low);
 
   const revenue = paidToday.reduce((s, o) => s + (o.grandTotal || 0), 0);
   const products = {};
@@ -130,7 +133,7 @@ export const buildDailySummary = async (now = new Date()) => {
   }
   const top = Object.values(products).sort((a, b) => b.qty - a.qty).slice(0, 8);
 
-  return { from, paidToday, revenue, top, toPack, awaitingPickup, returnRequests, refundsPending, attention };
+  return { from, paidToday, revenue, top, toPack, awaitingPickup, returnRequests, refundsPending, attention, lowStock, lowStockThreshold: stock.threshold };
 };
 
 export const sendDailySummary = async (now = new Date()) => {
@@ -152,6 +155,10 @@ export const sendDailySummary = async (now = new Date()) => {
       ${stat("Return requests", s.returnRequests, s.returnRequests > 0)}
       ${stat("Refunds to process", s.refundsPending, s.refundsPending > 0)}
     </tr></table>
+    ${s.lowStock.length ? `<h3 style="font-size:15px;margin:20px 0 8px;color:#b45309;">Low stock (${s.lowStockThreshold} or fewer)</h3><table style="width:100%;font-size:14px;border-collapse:collapse;">${s.lowStock
+      .slice(0, 15)
+      .map((r) => `<tr><td style="padding:5px 0;border-bottom:1px solid #eee;">${esc(r.productName)} <span style="color:#888;font-size:12px;">${esc(r.weight)}</span></td><td style="padding:5px 0;border-bottom:1px solid #eee;text-align:right;${r.stock === 0 ? "color:#b42318;font-weight:bold;" : ""}">${r.stock === 0 ? "Sold out" : `${r.stock} left`}</td><td style="padding:5px 0 5px 12px;border-bottom:1px solid #eee;text-align:right;color:#666;font-size:12px;">${r.daysLeft !== null ? `~${r.daysLeft} days` : ""}</td></tr>`)
+      .join("")}</table>${s.lowStock.length > 15 ? `<p style="font-size:12px;color:#666;">…and ${s.lowStock.length - 15} more on the Stock page.</p>` : ""}` : ""}
     ${s.attention ? `<p style="background:#fff7e6;border:1px solid #f5d38a;padding:10px;border-radius:8px;font-size:13px;">${s.attention} recent order(s) are marked <b>Needs attention</b> in the admin.</p>` : ""}
     <p style="font-size:12px;color:#666;margin:4px 0 0;">\u201cTo pack\u201d and the other counts are as of now.</p>
     ${s.top.length ? `<h3 style="font-size:15px;margin:20px 0 8px;">Sold yesterday</h3><table style="width:100%;font-size:14px;border-collapse:collapse;">${s.top

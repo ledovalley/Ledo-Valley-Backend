@@ -1,4 +1,6 @@
 import Product, { TEA_TYPES } from "../../models/Product.js";
+import Order from "../../models/Order.js";
+import { stockOverview } from "../../services/stock.service.js";
 import cloudinary from "../../services/cloudinary.service.js";
 import slugify from "slugify";
 import mongoose from "mongoose";
@@ -102,6 +104,16 @@ export const deleteProduct = async (req, res) => {
     if (product.status === "ACTIVE") {
       return res.status(400).json({
         message: "Deactivate product before deleting",
+      });
+    }
+
+    // Teas that have been ordered can't be deleted: past orders, invoices,
+    // "Buy again" and reviews refer to them. Archive instead.
+    if (await Order.exists({ "items.productId": product._id })) {
+      return res.status(409).json({
+        message:
+          "This tea is in past orders, so it can't be deleted. Archive it instead: it leaves the shop and the product list, and past orders, invoices and reviews stay intact.",
+        canArchive: true,
       });
     }
 
@@ -404,6 +416,13 @@ export const deleteVariant = async (req, res) => {
       return res.status(404).json({ message: "Variant not found" });
     }
 
+    // A pack size that has been ordered stays (past orders and invoices refer to it).
+    if (await Order.exists({ "items.variantId": variant._id })) {
+      return res.status(409).json({
+        message: "This pack size is in past orders, so it can't be deleted. Turn it off instead (it disappears from the shop).",
+      });
+    }
+
     if (product.variants.length <= 1) {
       return res.status(400).json({
         message: "Product must have at least one variant",
@@ -429,6 +448,34 @@ export const deleteVariant = async (req, res) => {
 /* =====================
    TOGGLE PRODUCT STATUS
 ===================== */
+/*
+ * PUT /admin/products/:productId/archive  { archive: true | false }
+ * Archive: off the shop and out of the product list (shown under the
+ * "Archived" filter). Restore: back as Inactive, ready to activate.
+ */
+export const archiveProduct = async (req, res) => {
+  try {
+    const { productId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({ message: "Invalid product ID" });
+    }
+    const product = await Product.findById(productId);
+    if (!product) return res.status(404).json({ message: "Product not found" });
+
+    const archive = req.body?.archive !== false;
+    product.status = archive ? "ARCHIVED" : "INACTIVE";
+    product.variants.forEach((variant) => {
+      variant.availability = false;
+    });
+    await product.save();
+
+    res.json({ message: archive ? "Product archived" : "Product restored as inactive", product });
+  } catch (error) {
+    console.error("ARCHIVE PRODUCT ERROR:", error);
+    res.status(500).json({ message: "Couldn't update the product" });
+  }
+};
+
 export const toggleProductStatus = async (req, res) => {
   try {
     const { productId } = req.params;
@@ -440,6 +487,10 @@ export const toggleProductStatus = async (req, res) => {
     const product = await Product.findById(productId);
     if (!product) {
       return res.status(404).json({ message: "Product not found" });
+    }
+
+    if (product.status === "ARCHIVED") {
+      return res.status(400).json({ message: "Restore this product from Archived first." });
     }
 
     if (product.status === "DRAFT" && product.variants.length === 0) {
@@ -608,5 +659,20 @@ export const updateProductMeta = async (req, res) => {
     res.status(500).json({
       message: "Failed to update product",
     });
+  }
+};
+
+
+/*
+ * GET /admin/stock
+ * Every pack with stock, units sold in 30 days, days of stock left and a
+ * low-stock flag (Settings → Low stock warning at).
+ */
+export const getStock = async (req, res) => {
+  try {
+    res.json(await stockOverview());
+  } catch (error) {
+    console.error("STOCK OVERVIEW ERROR:", error);
+    res.status(500).json({ message: "Couldn't load stock" });
   }
 };

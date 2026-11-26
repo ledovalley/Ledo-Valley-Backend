@@ -1,5 +1,6 @@
 import Order from "../../models/Order.js";
 import { buildOrderQuery } from "../../utils/orderHelpers.js";
+import { orderTax, gstParts } from "../../utils/gst.js";
 
 /*
  * GET /api/admin/orders/export
@@ -51,6 +52,8 @@ const row = (values) => values.map(cell).join(",") + "\r\n";
 
 const ORDER_COLUMNS = [
   "Order number",
+  "Invoice number",
+  "Invoice date (IST)",
   "Order date (IST)",
   "Paid on (IST)",
   "Status",
@@ -67,11 +70,17 @@ const ORDER_COLUMNS = [
   "Items total",
   "Discount",
   "Coupon",
-  "GST",
   "Shipping",
   "COD charge",
   "Grand total",
+  "Taxable value",
+  "CGST",
+  "SGST",
+  "IGST",
+  "Total GST",
   "Refunded",
+  "Credit notes",
+  "Credit note GST",
   "Courier",
   "AWB",
   "PayU payment id",
@@ -96,14 +105,20 @@ const ITEM_COLUMNS = [
 
 const refundedAmount = (o) => {
   if (o.payment?.status !== "REFUNDED") return "";
-  return money(o.returnInfo?.refundAmount ?? o.grandTotal);
+  const fromNotes = (o.creditNotes || []).reduce((sum, n) => sum + (Number(n.amount) || 0), 0);
+  return money(fromNotes || o.returnInfo?.refundAmount || o.grandTotal);
 };
 
 const orderRow = (o) => {
   const items = o.items || [];
   const units = items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0);
+  const tax = orderTax(o);
+  const parts = gstParts(tax.totalGst, tax.intraState);
+  const notes = o.creditNotes || [];
   return row([
     o.orderNumber,
+    o.invoice?.number || "",
+    ist(o.invoice?.date),
     ist(o.createdAt),
     ist(o.payment?.paidAt),
     o.status,
@@ -120,11 +135,17 @@ const orderRow = (o) => {
     money(o.itemsTotal),
     money(o.discountAmount),
     o.coupon?.code || "",
-    money(o.gstAmount),
     money(o.shippingAmount),
     money(o.codCharge),
     money(o.grandTotal),
+    money(tax.totalTaxable),
+    money(parts.cgst),
+    money(parts.sgst),
+    money(parts.igst),
+    money(tax.totalGst),
     refundedAmount(o),
+    notes.map((n) => `${n.number} (${money(n.amount)})`).join("; "),
+    notes.length ? money(notes.reduce((sum, n) => sum + (Number(n.gst) || 0), 0)) : "",
     o.shipping?.courierName || "",
     o.shipping?.awbCode || "",
     o.payment?.payuPaymentId || "",
@@ -163,7 +184,7 @@ export const exportOrders = async (req, res) => {
     const type = req.query.type === "items" ? "items" : "orders";
     const scope = req.query.scope === "sales" ? "sales" : "all";
 
-    const query = buildOrderQuery({ search, status, paymentStatus, startDate, endDate });
+    const query = buildOrderQuery({ search, status, paymentStatus, startDate, endDate, attention: req.query.attention });
 
     if (scope === "sales") {
       const salesFilter = {

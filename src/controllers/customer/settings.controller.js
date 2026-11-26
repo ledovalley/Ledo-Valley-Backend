@@ -1,4 +1,5 @@
 import Settings from "../../models/Settings.js";
+import { shippingGstRate } from "../../utils/gst.js";
 
 // @route   GET /api/public/settings
 // @desc    Get global settings (public frontend)
@@ -14,6 +15,7 @@ export const getSettingsPublic = async (req, res) => {
       freeShippingThreshold: settings.freeShippingThreshold,
       flatShippingCharge: settings.flatShippingCharge,
       gstPercent: settings.gstPercent,
+      shippingGstPercent: shippingGstRate(),
       companyName: settings.companyName,
       companyEmail: settings.companyEmail,
       companyPhone: settings.companyPhone,

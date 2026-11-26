@@ -3,8 +3,12 @@ import crypto from "crypto";
 import Customer from "../../models/Customer.js";
 import Product from "../../models/Product.js";
 import Coupon from "../../models/Coupon.js";
+import { customerCouponProblem } from "../../services/couponRules.service.js";
+import { checkReferralCode } from "../../services/referral.service.js";
+import { computeOrderTax } from "../../utils/gst.js";
 import Order from "../../models/Order.js";
 import Settings from "../../models/Settings.js";
+import { historyEntry, logEvent } from "../../utils/orderHelpers.js";
 import { env } from "../../config/env.js";
 import { sendOrderConfirmationEmail } from "../../services/email.service.js";
 
@@ -114,13 +118,25 @@ export const createCheckout = async (req, res) => {
 
     let discountAmount = 0;
     let couponSnapshot = null;
+    let referral = null;
 
-    if (couponCode) {
-      const coupon = await Coupon.findOne({
-        code: couponCode.toUpperCase(),
-      }).session(session);
+    const couponCodeText = typeof couponCode === "string" ? couponCode.trim().toUpperCase().slice(0, 40) : "";
+    const coupon = couponCodeText ? await Coupon.findOne({ code: couponCodeText }).session(session) : null;
 
-      if (!coupon) throw new Error("Invalid coupon");
+    if (couponCodeText && !coupon) {
+      // Not a coupon: maybe a friend's referral code.
+      const r = await checkReferralCode({
+        code: couponCodeText,
+        customerId: customer._id,
+        itemsTotal,
+        address,
+        session,
+      });
+      if (r.problem) throw new Error(r.problem);
+      discountAmount = r.discount;
+      couponSnapshot = { code: couponCodeText, type: r.type, value: r.value, discountAmount };
+      referral = { referrerId: r.referrer._id, code: couponCodeText };
+    } else if (coupon) {
       if (coupon.status !== "ACTIVE") throw new Error("Coupon inactive");
       if (coupon.expiresAt < new Date()) throw new Error("Coupon expired");
 
@@ -137,6 +153,9 @@ export const createCheckout = async (req, res) => {
         );
       }
 
+      const ruleProblem = await customerCouponProblem(coupon, customer._id, session);
+      if (ruleProblem) throw new Error(ruleProblem);
+
       if (coupon.type === "PERCENT") {
         discountAmount = (itemsTotal * coupon.value) / 100;
         if (coupon.maxDiscount) {
@@ -146,7 +165,8 @@ export const createCheckout = async (req, res) => {
         discountAmount = coupon.value;
       }
 
-      discountAmount = Math.min(discountAmount, itemsTotal);
+      // Whole paise, never more than the tea total.
+      discountAmount = Math.round(Math.min(discountAmount, itemsTotal) * 100) / 100;
 
       couponSnapshot = {
         code: coupon.code,
@@ -162,11 +182,17 @@ export const createCheckout = async (req, res) => {
 
     const taxableAmount = itemsTotal - discountAmount;
 
-    const gstAmount = Number(
-      (taxableAmount - taxableAmount / (1 + appSettings.gstPercent / 100)).toFixed(2)
-    );
-
     const shippingAmount = itemsTotal >= appSettings.freeShippingThreshold ? 0 : appSettings.flatShippingCharge;
+
+    // GST on the tea and on the shipping charge (both included in the prices).
+    const tax = computeOrderTax({
+      itemsTotal,
+      discountAmount,
+      shippingAmount,
+      goodsRate: appSettings.gstPercent,
+      state: address.state,
+    });
+    const gstAmount = tax.totalGst;
 
     const grandTotal = Number(
       (taxableAmount + shippingAmount).toFixed(2)
@@ -189,6 +215,7 @@ export const createCheckout = async (req, res) => {
       existingPendingOrder.cancelledBy = "SYSTEM";
       existingPendingOrder.payment.status = "FAILED";
       existingPendingOrder.payment.failureReason = "Superseded by new checkout attempt";
+      logEvent(existingPendingOrder, "Order cancelled automatically", "The customer started a new checkout", "System");
       await existingPendingOrder.save({ session });
     }
 
@@ -209,16 +236,25 @@ export const createCheckout = async (req, res) => {
           shippingAddress: address.toObject(),
           itemsTotal,
           gstAmount,
+          tax,
           shippingAmount,
           codCharge: 0,
           discountAmount,
           grandTotal,
           coupon: couponSnapshot,
+          ...(referral ? { referral } : {}),
           status: "PAYMENT_PENDING",
           payment: { 
             status: "PENDING",
             method: paymentMethod
           },
+          history: [
+            historyEntry(
+              "Order placed",
+              `₹${Number(grandTotal).toFixed(2)}${couponSnapshot?.code ? `, coupon ${couponSnapshot.code}` : ""}`,
+              "Customer"
+            ),
+          ],
         },
       ],
       { session }

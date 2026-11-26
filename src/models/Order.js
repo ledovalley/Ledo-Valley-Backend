@@ -170,6 +170,34 @@ const shippingSchema = new mongoose.Schema(
     pickupScheduledAt: Date,
     shippedAt: Date,
     deliveredAt: Date,
+
+    // Shipped outside Shiprocket (e.g. India Post when no Shiprocket courier serves the pincode).
+    manual: { type: Boolean, default: false },
+    trackingUrl: String,
+
+    // When the Shiprocket label was last printed (so packing staff can see what's left).
+    labelPrintedAt: Date,
+
+    // Pickup date asked for when the pickup was booked again (YYYY-MM-DD).
+    pickupDate: String,
+
+    // AWBs replaced by "Change courier" (their late updates are ignored).
+    previousAwbs: [String],
+
+    // Expected delivery date: the courier's (from Shiprocket updates), or
+    // our estimate when the pickup was booked. Shown to the customer.
+    etd: Date,
+    etdSource: { type: String, enum: ["courier", "estimate"] },
+
+    // Courier updates for the customer's tracking timeline (latest 30).
+    events: [
+      {
+        _id: false,
+        at: Date,
+        status: String,
+        location: String,
+      },
+    ],
   },
   { _id: false }
 );
@@ -278,6 +306,7 @@ returnInfo: {
         "RETURN_APPROVED",
         "RETURN_REJECTED",
         "REFUNDED",
+        "RETURNED", // not accepted by the customer, came back to us (RTO)
       ],
       default: "PAYMENT_PENDING",
       index: true,
@@ -296,6 +325,82 @@ returnInfo: {
 
     // Something staff should look at (late payment, stock shortfall, amount mismatch).
     attentionNote: String,
+
+    // Placed with a friend's referral code: who gets the reward, and what happened to it.
+    referral: {
+      referrerId: { type: mongoose.Schema.Types.ObjectId, ref: "Customer" },
+      code: String,
+      rewardCouponCode: String,
+      rewardIssuedAt: Date,
+      rewardSkippedReason: String,
+    },
+
+    // Returned to origin (RTO): the customer didn't accept the parcel.
+    rto: {
+      startedAt: Date, // courier reported the return
+      backAt: Date, // parcel reached us (RTO delivered, or marked by staff)
+      closedAt: Date, // staff clicked "Returned to us"
+      restocked: Boolean,
+      refundAmount: Number,
+    },
+
+    // When the "How was your tea?" email was sent (once per order).
+    reviewRequestSentAt: { type: Date, default: null },
+
+    /* ---------- GST ---------- */
+    // Tax worked out at checkout (all prices include GST). See utils/gst.js.
+    tax: {
+      goodsRate: Number,
+      goodsTaxable: Number,
+      goodsGst: Number,
+      shippingRate: Number,
+      shippingTaxable: Number,
+      shippingGst: Number,
+      totalTaxable: Number,
+      totalGst: Number,
+      intraState: Boolean,
+    },
+
+    // GST invoice number, given when the payment succeeds (LV000813: continues the old series).
+    invoice: {
+      number: String,
+      date: Date,
+      financialYear: String,
+    },
+
+    // One per refund of an invoiced order (CN/2026-27/00001).
+    creditNotes: [
+      {
+        _id: false,
+        number: String,
+        date: Date,
+        amount: Number,
+        taxable: Number,
+        gst: Number,
+        reason: String,
+      },
+    ],
+
+    /* ---------- Staff only (never sent to customers) ---------- */
+    // Notes staff leave on the order ("customer called, wants it by Friday").
+    notes: [
+      {
+        text: { type: String, maxlength: 1000 },
+        at: { type: Date, default: Date.now },
+        by: String,
+      },
+    ],
+
+    // What happened to the order and who did it, oldest first (last 200 events).
+    history: [
+      {
+        _id: false,
+        at: { type: Date, default: Date.now },
+        event: String,
+        detail: String,
+        by: String,
+      },
+    ],
   },
   {
     timestamps: true,
@@ -309,17 +414,17 @@ import Counter from "./Counter.js";
 orderSchema.pre("save", async function (next) {
   if (this.isNew) {
     try {
+      // Order numbers: ORD100001, ORD100002, ...
+      // The old "LV000..." numbers (counter "orderNumber") are now used only
+      // for GST invoices, which continue that series without gaps (see
+      // services/invoiceNumber.service.js). That counter must stay untouched.
+      // No letter "A" in the prefix: PayU transaction ids are <order no>A<try>.
       const counter = await Counter.findOneAndUpdate(
-        { id: "orderNumber" },
+        { id: "orderNumberORD" },
         { $inc: { seq: 1 } },
         { new: true, upsert: true }
       );
-
-      // Pad with zeros to 6 digits, starting from offset 500 (e.g., 1 -> 500)
-      const STARTING_OFFSET = 499;
-      const effectiveSeq = counter.seq + STARTING_OFFSET;
-      const seqString = String(effectiveSeq).padStart(6, "0");
-      this.orderNumber = `LV${seqString}`;
+      this.orderNumber = `ORD${100000 + counter.seq}`;
     } catch (error) {
       next(error);
     }
@@ -332,5 +437,6 @@ orderSchema.pre("save", async function (next) {
 orderSchema.index({ "customerSnapshot.email": 1 });
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ "payment.status": 1 });
+orderSchema.index({ "invoice.number": 1 }, { unique: true, partialFilterExpression: { "invoice.number": { $type: "string" } } });
 
 export default mongoose.model("Order", orderSchema);

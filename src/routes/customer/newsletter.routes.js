@@ -4,6 +4,7 @@ import {
   verifyNewsletter,
   unsubscribeNewsletter,
 } from "../../controllers/customer/newsletter.controller.js";
+import { publicFormLimiter } from "../../middlewares/rateLimiter.js";
 
 const router = express.Router();
 
@@ -12,7 +13,7 @@ const router = express.Router();
    Mounted at: /api/newsletter
 ====================================================== */
 
-router.post("/subscribe", subscribeNewsletter);
+router.post("/subscribe", publicFormLimiter, subscribeNewsletter);
 router.get("/verify", verifyNewsletter);
 router.get("/unsubscribe", unsubscribeNewsletter);
 

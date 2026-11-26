@@ -144,6 +144,10 @@ const customerSchema = new mongoose.Schema(
       select: false,
     },
 
+    // Wrong OTP guesses; after 5 the OTP is cancelled and a new one is needed.
+    emailOtpAttempts: { type: Number, default: 0, select: false },
+    resetOtpAttempts: { type: Number, default: 0, select: false },
+
     wishlist: [
       {
         type: mongoose.Schema.Types.ObjectId,
@@ -159,6 +163,21 @@ const customerSchema = new mongoose.Schema(
     cartReminderSentAt: Date,
 
     addresses: [addressSchema],
+
+    // Refer a friend: this customer's own code (made the first time they look),
+    // and who referred them (set when their first order used a referral code).
+    referralCode: {
+      type: String,
+      uppercase: true,
+      trim: true,
+      unique: true,
+      sparse: true,
+    },
+    referredBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Customer",
+      default: null,
+    },
   },
   {
     timestamps: true,

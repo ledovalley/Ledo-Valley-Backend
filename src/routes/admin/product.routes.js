@@ -10,6 +10,8 @@ import {
   getProductById,
   updateProductMeta,
   deleteProduct,
+  archiveProduct,
+  getStock,
 } from "../../controllers/admin/product.controller.js";
 import { authenticateAdmin } from "../../middlewares/authenticateAdmin.js";
 import { uploadProductImage } from "../../middlewares/uploadImage.js";
@@ -18,6 +20,7 @@ const router = express.Router();
 
 /* PRODUCT */
 router.get("/products", authenticateAdmin, getAllProducts);
+router.get("/stock", authenticateAdmin, getStock);
 router.post("/products", authenticateAdmin, createProduct);
 router.get(
   "/products/:productId",
@@ -31,6 +34,7 @@ router.put(
 );
 router.delete("/products/:productId", authenticateAdmin, deleteProduct);
 router.put("/products/:productId/toggle", authenticateAdmin, toggleProductStatus);
+router.put("/products/:productId/archive", authenticateAdmin, archiveProduct);
 
 /* VARIANTS */
 router.post(

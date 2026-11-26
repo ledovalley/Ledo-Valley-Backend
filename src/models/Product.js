@@ -237,7 +237,9 @@ const productSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["ACTIVE", "INACTIVE", "DRAFT"],
+      // ARCHIVED: no longer sold and hidden from the admin list, but kept
+      // because past orders, invoices and reviews refer to it.
+      enum: ["ACTIVE", "INACTIVE", "DRAFT", "ARCHIVED"],
       default: "DRAFT",
       index: true,
     },

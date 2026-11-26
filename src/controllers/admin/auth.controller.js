@@ -111,3 +111,21 @@ export const adminLogin = async (req, res) => {
     });
   }
 };
+
+/*
+ * POST /api/auth/admin/refresh  (logged in)
+ * "Stay logged in": a fresh token before the current one runs out, as long
+ * as the admin account is still active.
+ */
+export const refreshAdminToken = async (req, res) => {
+  try {
+    const admin = await Admin.findById(req.admin.id).select("isActive").lean();
+    if (!admin || !admin.isActive) {
+      return res.status(401).json({ success: false, message: "Please log in again." });
+    }
+    res.json({ success: true, token: generateAdminToken(admin._id) });
+  } catch (error) {
+    console.error("ADMIN REFRESH ERROR:", error);
+    res.status(500).json({ success: false, message: "Couldn't extend your login." });
+  }
+};

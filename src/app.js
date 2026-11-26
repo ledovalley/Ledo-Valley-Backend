@@ -15,6 +15,7 @@ import adminShopBannerRoutes from "./routes/admin/shopBanner.routes.js";
 import adminHomeBannerRoutes from "./routes/admin/homeBanner.routes.js";
 import adminDashboardRoutes from "./routes/admin/dashboard.routes.js";
 import adminSettingsRoutes from "./routes/admin/settings.routes.js";
+import adminReportRoutes from "./routes/admin/report.routes.js";
 
 import customerAuthRoutes from "./routes/customer/auth.routes.js";
 import customerProductRoutes from "./routes/customer/product.routes.js";
@@ -40,6 +41,19 @@ import { compressJson } from "./middlewares/compressJson.js";
 import { serverErrorMonitor } from "./services/errorAlerts.service.js";
 
 const app = express();
+
+/*
+ * The API runs behind the host's proxy/load balancer. Without this every
+ * visitor appears to come from the proxy's IP, so the rate limits (e.g. 3 SMS
+ * codes an hour) were shared by ALL customers. TRUST_PROXY = number of proxy
+ * hops in front of the app (default 1); set it to "false" if the server is
+ * reached directly.
+ */
+const trustProxy = String(process.env.TRUST_PROXY ?? "1").trim().toLowerCase();
+app.set(
+  "trust proxy",
+  trustProxy === "false" ? false : trustProxy === "true" ? true : /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy
+);
 
 // Smaller JSON responses (see middlewares/compressJson.js).
 app.use(compressJson);
@@ -144,6 +158,7 @@ app.use("/api/admin/shop-banner", adminShopBannerRoutes);
 app.use("/api/admin/home-banner", adminHomeBannerRoutes);
 app.use("/api/admin/dashboard", adminDashboardRoutes);
 app.use("/api/admin/settings", adminSettingsRoutes);
+app.use("/api/admin", adminReportRoutes);
 
 /* ======================
    CUSTOMER ROUTES

@@ -1,6 +1,6 @@
 import Order from "../../models/Order.js";
 import { sendOrderShippedEmail, sendOrderDeliveredEmail } from "../../services/email.service.js";
-import { notify } from "../../utils/orderHelpers.js";
+import { notify, logEvent, withRtoNote, RTO_RETURNING_NOTE, RTO_BACK_NOTE } from "../../utils/orderHelpers.js";
 
 /* ======================================================
    SHIPROCKET WEBHOOK
@@ -109,12 +109,58 @@ export const shiprocketWebhook = async (req, res) => {
       return res.status(200).json({ message: "Order not found" });
     }
 
+    // Sent by India Post / another courier: Shiprocket updates (e.g. the
+    // cancelled Shiprocket shipment) must not overwrite its details.
+    if (order.shipping?.manual) {
+      return res.status(200).json({ message: "Shipped outside Shiprocket; ignored" });
+    }
+
+    // After we changed the courier, Shiprocket may still report on the old AWB.
+    const reportedAwb = body.awb || body.awb_code;
+    if (reportedAwb && (order.shipping?.previousAwbs || []).includes(String(reportedAwb))) {
+      return res.status(200).json({ message: "Update for an old AWB; ignored" });
+    }
+
     if (!order.shipping) order.shipping = {};
 
     if (body.shipment_id) order.shipping.shipmentId = String(body.shipment_id);
     if (body.awb) order.shipping.awbCode = String(body.awb);
     if (body.courier_name) order.shipping.courierName = body.courier_name;
+    if (order.shipping.status !== srStatus) {
+      const pretty = srStatus.replaceAll("_", " ").toLowerCase();
+      logEvent(order, `Courier update: ${pretty}`, [order.shipping.courierName, body.current_status_location || body.location].filter(Boolean).join(", "), "Shiprocket");
+    }
     order.shipping.status = srStatus;
+
+    // For the customer's tracking timeline: expected date and courier updates.
+    const etd = body.etd ? new Date(String(body.etd).replace(" ", "T") + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(body.etd)) ? "" : "+05:30")) : null;
+    if (etd && !Number.isNaN(etd.getTime()) && !srStatus.startsWith("RTO")) {
+      order.shipping.etd = etd;
+      order.shipping.etdSource = "courier";
+    }
+    const events = order.shipping.events || [];
+    const last = events[events.length - 1];
+    if (!last || last.status !== srStatus) {
+      const at = body.current_timestamp ? new Date(String(body.current_timestamp).replace(" ", "T") + "+05:30") : new Date();
+      events.push({
+        at: Number.isNaN(at.getTime()) ? new Date() : at,
+        status: srStatus,
+        location: String(body.current_status_location || body.location || "").slice(0, 80) || undefined,
+      });
+      order.shipping.events = events.slice(-30);
+    }
+
+    // Customer didn't accept it: the courier brings it back (RTO). Flag it for staff.
+    if (srStatus.startsWith("RTO") && ["READY_TO_SHIP", "SHIPPED"].includes(order.status)) {
+      if (!order.rto) order.rto = {};
+      if (!order.rto.startedAt) order.rto.startedAt = new Date();
+      if (srStatus === "RTO_DELIVERED") {
+        if (!order.rto.backAt) order.rto.backAt = new Date();
+        order.attentionNote = withRtoNote(order.attentionNote, RTO_BACK_NOTE);
+      } else if (!order.rto.backAt) {
+        order.attentionNote = withRtoNote(order.attentionNote, RTO_RETURNING_NOTE);
+      }
+    }
 
     const target = targetStatus(srStatus);
     const currentRank = RANK[order.status];
