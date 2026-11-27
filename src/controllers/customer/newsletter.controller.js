@@ -178,3 +178,31 @@ export const unsubscribeNewsletter = async (req, res) => {
     return res.redirect(`${process.env.FRONTEND_URL}`);
   }
 };
+
+/* ======================================================
+   ONE-CLICK UNSUBSCRIBE (from the mail app's Unsubscribe button)
+   Gmail / Yahoo / Apple Mail POST to the List-Unsubscribe link with
+   "List-Unsubscribe=One-Click". No page is shown: just unsubscribe.
+====================================================== */
+export const oneClickUnsubscribe = async (req, res) => {
+  try {
+    const token = String(req.query.token || "");
+    if (token) {
+      await NewsletterSubscriber.updateOne(
+        { unsubscribeToken: token, status: { $ne: "UNSUBSCRIBED" } },
+        {
+          $set: {
+            status: "UNSUBSCRIBED",
+            unsubscribedAt: new Date(),
+            verificationToken: null,
+            verificationTokenExpires: null,
+          },
+        }
+      );
+    }
+  } catch (error) {
+    console.error("ONE-CLICK UNSUBSCRIBE ERROR:", error);
+  }
+  // Always 200: the mail app only needs to know the request arrived.
+  res.status(200).send("Unsubscribed");
+};

@@ -149,7 +149,7 @@ export const createCheckout = async (req, res) => {
 
       if (itemsTotal < coupon.minOrderAmount) {
         throw new Error(
-          `Minimum order ₹${coupon.minOrderAmount} required`
+          `Your item total needs to be ₹${coupon.minOrderAmount} or more for this coupon.`
         );
       }
 

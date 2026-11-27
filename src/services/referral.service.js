@@ -100,7 +100,11 @@ export const checkReferralCode = async ({ code, customerId, itemsTotal, address,
   }
 
   if ((Number(itemsTotal) || 0) < Number(settings.minOrderAmount || 0)) {
-    return { problem: `Minimum order ₹${settings.minOrderAmount} for a referral code` };
+    return {
+      problem: `Your item total needs to be ₹${settings.minOrderAmount} or more for a referral code. Add ₹${Math.ceil(
+        Number(settings.minOrderAmount) - (Number(itemsTotal) || 0)
+      )} more to use it.`,
+    };
   }
 
   return {
@@ -146,7 +150,7 @@ export const referralSummary = async (customerId) => {
     minOrderAmount: settings.minOrderAmount,
     rewardDelayDays: settings.rewardDelayDays,
     shareText: `Try Ledo Valley's Assam tea! Use my code ${code} for ${friendOffer} your first order${
-      settings.minOrderAmount ? ` (orders above ₹${settings.minOrderAmount})` : ""
+      settings.minOrderAmount ? ` (item total ₹${settings.minOrderAmount} or more)` : ""
     }: ${site}/shop`,
     stats: { friendsOrdered, rewardsEarned },
     rewards,
@@ -173,7 +177,7 @@ const rewardEmail = ({ referrer, friendName, coupon, site }) => {
     <div style="border:2px dashed #14472b;border-radius:12px;padding:18px;text-align:center;margin:0 0 16px;">
       <div style="font-size:22px;font-weight:bold;color:#14472b;">${esc(offer)}</div>
       <div style="font-size:20px;letter-spacing:2px;margin-top:8px;font-family:monospace;">${esc(coupon.code)}</div>
-      <div style="font-size:13px;color:#555;margin-top:8px;">Valid until ${esc(until)}${coupon.minOrderAmount ? ` · orders above ₹${coupon.minOrderAmount}` : ""} · one use · only on your account</div>
+      <div style="font-size:13px;color:#555;margin-top:8px;">Valid until ${esc(until)}${coupon.minOrderAmount ? ` · item total ₹${coupon.minOrderAmount} or more` : ""} · one use · only on your account</div>
     </div>
     <p style="margin:0 0 20px;">It's waiting for you at checkout: just tap <b>Apply</b> next to “Your reward”.</p>
     <p style="margin:0;"><a href="${esc(site)}/shop" style="background:#14472b;color:#fff;padding:12px 22px;border-radius:999px;text-decoration:none;display:inline-block;">Shop now</a></p>

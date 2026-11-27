@@ -185,6 +185,38 @@ export const sendOrderDeliveredEmail = async (order) => {
 };
 
 /* ======================================================
+   ORDER CANCELLED BY US (with the reason staff gave)
+   refunded: true if a refund was started; otherwise paid orders say the
+   refund follows, and unpaid ones say nothing was charged.
+====================================================== */
+const escHtml = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+export const sendOrderCancelledEmail = async (order, { reason, refunded } = {}) => {
+  if (!order?.customerSnapshot?.email) return;
+
+  const amount = `₹${Number(order.grandTotal).toFixed(2)}`;
+  const paid = ["REFUNDED", "REFUND_PENDING", "SUCCESS"].includes(order.payment?.status) && order.payment?.method !== "COD";
+  const moneyNote = refunded
+    ? `Your full refund of <strong>${amount}</strong> has been started. It usually reaches your account within 5–7 working days.`
+    : paid
+      ? `Your full refund of <strong>${amount}</strong> will be processed within 1–2 working days.`
+      : "You haven't been charged for this order.";
+
+  const html = loadTemplate("order-cancelled.html")
+    .replace(/{{ORDER_NUMBER}}/g, escHtml(order.orderNumber))
+    .replace(/{{REASON}}/g, escHtml(reason || "Cancelled by Ledo Valley"))
+    .replace(/{{MONEY_NOTE}}/g, moneyNote)
+    .replace(/{{SHOP_URL}}/g, `${env.FRONTEND_URL.replace(/\/$/, "")}/shop`);
+
+  await sendEmail({
+    to: order.customerSnapshot.email,
+    subject: `Order Cancelled – ${order.orderNumber}`,
+    html,
+  });
+};
+
+/* ======================================================
    REFUND CONFIRMED
 ====================================================== */
 export const sendRefundEmail = async (order, amount) => {
@@ -204,16 +236,21 @@ export const sendRefundEmail = async (order, amount) => {
 };
 
 /* ======================================================
-   BULK NEWSLETTER (PERSONALIZED SAFE MODE)
+   BULK NEWSLETTER (one email per subscriber)
+   Each email carries a one-click unsubscribe (List-Unsubscribe headers):
+   Gmail, Yahoo and Apple Mail show an "Unsubscribe" button next to the
+   sender, and Gmail/Yahoo expect it from senders of bulk mail.
+   onProgress({ success, failure }) is called every 20 emails.
 ====================================================== */
 export const sendBulkNewsletter = async (
-  emailPayloads, // [{ email, html }]
-  subject
+  emailPayloads, // [{ email, html, unsubscribeUrl }]
+  subject,
+  onProgress
 ) => {
   let success = 0;
   let failure = 0;
 
-  for (const item of emailPayloads) {
+  for (const [i, item] of emailPayloads.entries()) {
     try {
       await apiInstance.sendTransacEmail({
         subject,
@@ -221,14 +258,23 @@ export const sendBulkNewsletter = async (
         replyTo: REPLY_TO,
         to: [{ email: item.email }],
         htmlContent: item.html,
+        ...(item.unsubscribeUrl
+          ? {
+              headers: {
+                "List-Unsubscribe": `<${item.unsubscribeUrl}>`,
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+              },
+            }
+          : {}),
       });
 
       success++;
-
     } catch (err) {
       console.error("NEWSLETTER SEND ERROR:", err.response?.body || err.message);
       failure++;
     }
+
+    if (onProgress && (i + 1) % 20 === 0) await onProgress({ success, failure });
   }
 
   return { success, failure };

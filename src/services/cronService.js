@@ -1,6 +1,7 @@
 import cron from "node-cron";
 import Order from "../models/Order.js";
 import { reconcileRecentPayments } from "./paymentReconciliation.service.js";
+import { historyPush } from "../utils/orderHelpers.js";
 import { sendDailySummary } from "./ownerAlerts.service.js";
 import { sendCartReminders } from "./cartReminder.service.js";
 import { sendReviewRequests } from "./reviewRequest.service.js";
@@ -51,6 +52,8 @@ export const initCronJobs = () => {
                         cancelledBy: "SYSTEM",
                         "payment.failureReason": "Auto-cancelled due to non-payment within 3 days.",
                     },
+                    // So the order's history says why it was cancelled.
+                    $push: historyPush("Order cancelled automatically", "Not paid within 3 days", "System"),
                 }
             );
 

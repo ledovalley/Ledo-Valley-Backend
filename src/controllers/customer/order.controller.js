@@ -6,7 +6,10 @@ import { env } from "../../config/env.js";
 import { generateInvoicePDF } from "../../services/invoice.service.js";
 import { ensureInvoiceNumber } from "../../services/invoiceNumber.service.js";
 import { reconcileOrder } from "../../services/paymentReconciliation.service.js";
-import { CUSTOMER_HIDDEN_FIELDS, logEvent } from "../../utils/orderHelpers.js";
+import { CUSTOMER_HIDDEN_FIELDS, logEvent, notify } from "../../utils/orderHelpers.js";
+import { refundPayU, refundAccepted, refundMessage } from "../../services/payu.service.js";
+import { addCreditNote } from "../../services/invoiceNumber.service.js";
+import { sendRefundEmail } from "../../services/email.service.js";
 
 /* ======================================================
    LIST CUSTOMER ORDERS
@@ -152,12 +155,14 @@ export const cancelMyOrder = async (req, res) => {
             throw new Error("Order already cancelled");
         }
 
-        // Only orders that haven't been handed to the courier can be cancelled
-        // (previously returns and refunds could also be "cancelled" here).
+        // Only until the pickup is booked with the courier (or it's sent another
+        // way). After that the parcel is on its way and can't be cancelled.
         if (
-            !["PLACED", "PAYMENT_PENDING", "PAYMENT_SUCCESS"].includes(order.status)
+            !["PLACED", "PAYMENT_PENDING", "PAYMENT_SUCCESS"].includes(order.status) ||
+            order.shipping?.awbCode ||
+            order.shipping?.shipmentId
         ) {
-            throw new Error("Order cannot be cancelled now");
+            throw new Error("This order has already been booked with the courier, so it can't be cancelled now.");
         }
 
         order.status = "CANCELLED";
@@ -208,9 +213,17 @@ export const cancelMyOrder = async (req, res) => {
         await session.commitTransaction();
         session.endSession();
 
-        res.json({
-            message: "Order cancelled successfully",
-        });
+        // Paid online: refund the full amount through PayU straight away.
+        let message = "Order cancelled.";
+        if (order.payment.status === "REFUND_PENDING") {
+            const amount = `₹${Number(order.grandTotal).toFixed(2)}`;
+            const refunded = await refundCancelledAutomatically(order._id);
+            message = refunded
+                ? `Order cancelled. Your full refund of ${amount} has been started; it usually reaches your account in 5–7 working days.`
+                : `Order cancelled. Your full refund of ${amount} will be processed within 1–2 working days.`;
+        }
+
+        res.json({ message });
 
     } catch (error) {
         await session.abortTransaction();
@@ -220,6 +233,40 @@ export const cancelMyOrder = async (req, res) => {
         res.status(400).json({
             message: error.message || "Failed to cancel order",
         });
+    }
+};
+
+/*
+ * Full PayU refund for an order the customer has just cancelled.
+ * Returns true if PayU accepted it. If not (PayU down, no payment id), the
+ * order stays "Refund pending" and staff refund it from the admin as before.
+ */
+const refundCancelledAutomatically = async (orderId) => {
+    try {
+        const order = await Order.findById(orderId);
+        if (!order || order.status !== "CANCELLED" || order.payment?.status !== "REFUND_PENDING") return false;
+        if (order.payment?.method === "COD" || !order.payment?.payuPaymentId) return false;
+
+        const response = await refundPayU(order);
+        if (!refundAccepted(response)) {
+            logEvent(order, "Automatic refund failed", `${refundMessage(response)}. Refund it from the admin.`, "System");
+            await order.save();
+            return false;
+        }
+
+        order.payment.status = "REFUNDED";
+        try {
+            await addCreditNote(order, order.grandTotal, "Cancelled by customer");
+        } catch (error) {
+            console.error("CREDIT NOTE FAILED:", order.orderNumber, error?.message || error);
+        }
+        logEvent(order, "Refunded automatically (cancelled by customer)", `₹${Number(order.grandTotal).toFixed(2)} through PayU`, "System");
+        await order.save();
+        await notify(sendRefundEmail, order, "REFUND EMAIL");
+        return true;
+    } catch (error) {
+        console.error("AUTO REFUND ERROR:", error?.message || error);
+        return false;
     }
 };
 

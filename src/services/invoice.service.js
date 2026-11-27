@@ -256,98 +256,103 @@ const getBaseHtmlWrapper = (content) => {
   `;
 };
 
-export const generateInvoicePDF = async (order) => {
-  const isProd = process.env.NODE_ENV === 'production';
+/* ======================================================
+   PDF RENDERING
+   Starting Chromium is the slow part (several seconds), so one browser is
+   kept open and shared by all invoice / credit note downloads, and closed
+   after 2 minutes without use to free the server's memory. If it crashes,
+   the next download starts a new one.
+====================================================== */
+const PDF_OPTIONS = {
+  format: "A4",
+  printBackground: true,
+  margin: { top: "0px", right: "0px", bottom: "0px", left: "0px" },
+};
+const IDLE_CLOSE_MS = 2 * 60 * 1000;
 
-  const browser = await puppeteer.launch({
+let browserPromise = null;
+let idleTimer = null;
+let activeRenders = 0;
+
+const launchBrowser = async () => {
+  const isProd = process.env.NODE_ENV === "production";
+  return puppeteer.launch({
     args: isProd ? chromium.args : ["--no-sandbox"],
     defaultViewport: isProd ? chromium.defaultViewport : null,
     executablePath: isProd ? await chromium.executablePath() : undefined,
     headless: isProd ? chromium.headless : true,
   });
+};
 
+const getBrowser = async () => {
+  if (browserPromise) {
+    const existing = await browserPromise.catch(() => null);
+    if (existing && existing.connected) return existing;
+    browserPromise = null;
+  }
+  const starting = launchBrowser();
+  browserPromise = starting;
+  const browser = await starting.catch((err) => {
+    if (browserPromise === starting) browserPromise = null;
+    throw err;
+  });
+  browser.on("disconnected", () => {
+    if (browserPromise === starting) browserPromise = null;
+  });
+  return browser;
+};
+
+const scheduleIdleClose = () => {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(async () => {
+    if (activeRenders > 0) return scheduleIdleClose();
+    const closing = browserPromise;
+    browserPromise = null;
+    const browser = closing ? await closing.catch(() => null) : null;
+    if (browser) await browser.close().catch(() => {});
+  }, IDLE_CLOSE_MS);
+  idleTimer.unref?.();
+};
+
+/* HTML → PDF buffer. Scripts are off: nothing in an order can run code here. */
+const renderPdf = async (html) => {
+  activeRenders++;
+  clearTimeout(idleTimer);
   try {
+    const browser = await getBrowser();
     const page = await browser.newPage();
-    // The invoice needs no scripts; keeping them off means nothing in an order can run code here.
-    await page.setJavaScriptEnabled(false);
-    const htmlContent = generateInvoiceHtml(order);
-    const html = getBaseHtmlWrapper(htmlContent);
-
-    await page.setContent(html, { waitUntil: "networkidle0" });
-
-    const pdf = await page.pdf({
-      format: "A4",
-      printBackground: true,
-      margin: { top: '0px', right: '0px', bottom: '0px', left: '0px' }
-    });
-
-    return Buffer.from(pdf);
+    try {
+      await page.setJavaScriptEnabled(false);
+      // Everything is inline (no web fonts or images to wait for).
+      await page.setContent(html, { waitUntil: "load" });
+      return Buffer.from(await page.pdf(PDF_OPTIONS));
+    } finally {
+      await page.close().catch(() => {});
+    }
   } finally {
-    await browser.close();
+    activeRenders--;
+    scheduleIdleClose();
   }
 };
+
+export const generateInvoicePDF = async (order) =>
+  renderPdf(getBaseHtmlWrapper(generateInvoiceHtml(order)));
 
 export const generateBulkInvoicePDF = async (orders) => {
-  const isProd = process.env.NODE_ENV === 'production';
-
-  const browser = await puppeteer.launch({
-    args: isProd ? chromium.args : ["--no-sandbox"],
-    defaultViewport: isProd ? chromium.defaultViewport : null,
-    executablePath: isProd ? await chromium.executablePath() : undefined,
-    headless: isProd ? chromium.headless : true,
-  });
-
-  try {
-    const page = await browser.newPage();
-    // The invoice needs no scripts; keeping them off means nothing in an order can run code here.
-    await page.setJavaScriptEnabled(false);
-    
-    // Generate HTML for all orders separated by page breaks
-    const contentHtml = orders.map((order, index) => {
-      const invoiceHtml = generateInvoiceHtml(order);
-      // Add page break after every invoice EXCEPT the last one
-      if (index < orders.length - 1) {
-        return invoiceHtml + '<div class="page-break"></div>';
-      }
-      return invoiceHtml;
-    }).join("");
-
-    const html = getBaseHtmlWrapper(contentHtml);
-
-    await page.setContent(html, { waitUntil: "networkidle0" });
-
-    const pdf = await page.pdf({
-      format: "A4",
-      printBackground: true,
-      margin: { top: '0px', right: '0px', bottom: '0px', left: '0px' }
-    });
-
-    return Buffer.from(pdf);
-  } finally {
-    await browser.close();
-  }
+  // All invoices in one PDF, each starting on a new page.
+  const contentHtml = orders
+    .map((order, index) =>
+      index < orders.length - 1
+        ? generateInvoiceHtml(order) + '<div class="page-break"></div>'
+        : generateInvoiceHtml(order)
+    )
+    .join("");
+  return renderPdf(getBaseHtmlWrapper(contentHtml));
 };
-
 
 /* PDF for one credit note. */
-export const generateCreditNotePDF = async (order, note) => {
-  const isProd = process.env.NODE_ENV === "production";
-  const browser = await puppeteer.launch({
-    args: isProd ? chromium.args : ["--no-sandbox"],
-    defaultViewport: isProd ? chromium.defaultViewport : null,
-    executablePath: isProd ? await chromium.executablePath() : undefined,
-    headless: isProd ? chromium.headless : true,
-  });
-  try {
-    const page = await browser.newPage();
-    await page.setJavaScriptEnabled(false);
-    await page.setContent(getBaseHtmlWrapper(generateCreditNoteHtml(order, note)), { waitUntil: "networkidle0" });
-    const pdf = await page.pdf({ format: "A4", printBackground: true, margin: { top: "0px", right: "0px", bottom: "0px", left: "0px" } });
-    return Buffer.from(pdf);
-  } finally {
-    await browser.close();
-  }
-};
+export const generateCreditNotePDF = async (order, note) =>
+  renderPdf(getBaseHtmlWrapper(generateCreditNoteHtml(order, note)));
 
 /* For tests and previews. */
 export const _invoiceHtml = generateInvoiceHtml;

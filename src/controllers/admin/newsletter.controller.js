@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import fs from "fs";
 import path from "path";
 
@@ -7,26 +6,26 @@ import NewsletterCampaign from "../../models/NewsletterCampaign.js";
 import { sendBulkNewsletter } from "../../services/email.service.js";
 
 /* ======================================================
-   SEND NEWSLETTER (ADMIN - PRODUCTION SAFE FINAL)
+   SEND NEWSLETTER
+   - Answers straight away and sends in the background: a big list can take
+     minutes, longer than a web request (or a database transaction) may last.
+   - A campaign can only be sent once: it is claimed (status SENDING) in one
+     step before anything goes out, and no new send starts while another one
+     is still going, so a double click or a retry never emails people twice.
+   - The campaign list shows progress (sent / failed) while it runs.
 ====================================================== */
-export const sendNewsletter = async (req, res) => {
-    const session = await mongoose.startSession();
-    session.startTransaction();
+const STUCK_AFTER_MS = 60 * 60 * 1000; // a send that stopped (server restart) can be retried after an hour
 
+const unsubscribeUrlFor = (token) =>
+    `${process.env.BASE_URL}/api/customer/newsletter/unsubscribe?token=${encodeURIComponent(token)}`;
+
+export const sendNewsletter = async (req, res) => {
     try {
         const { subject, htmlContent, campaignId } = req.body;
 
-        /* ================= VALIDATION ================= */
-
         if (!subject || !htmlContent) {
-            await session.abortTransaction();
-            session.endSession();
-            return res.status(400).json({
-                message: "Subject and content required",
-            });
+            return res.status(400).json({ message: "Subject and content required" });
         }
-
-        /* ================= FETCH ACTIVE SUBSCRIBERS ================= */
 
         const subscribers = await NewsletterSubscriber.find({
             status: "ACTIVE",
@@ -34,112 +33,107 @@ export const sendNewsletter = async (req, res) => {
         }).select("email unsubscribeToken");
 
         if (!subscribers.length) {
-            await session.abortTransaction();
-            session.endSession();
-            return res.status(400).json({
-                message: "No active subscribers",
-            });
+            return res.status(400).json({ message: "No active subscribers" });
         }
 
-        /* ================= CAMPAIGN HANDLING ================= */
+        // Another newsletter still going out?
+        const busy = await NewsletterCampaign.exists({
+            status: "SENDING",
+            updatedAt: { $gt: new Date(Date.now() - STUCK_AFTER_MS) },
+            ...(campaignId ? { _id: { $ne: campaignId } } : {}),
+        });
+        if (busy) {
+            return res.status(409).json({ message: "A newsletter is still being sent. Please wait until it has finished." });
+        }
+
+        const claim = {
+            status: "SENDING",
+            subject,
+            htmlContent,
+            totalRecipients: subscribers.length,
+            successCount: 0,
+            failureCount: 0,
+            errorMessage: null,
+            sentBy: req.admin?.id,
+        };
 
         let campaign;
-
         if (campaignId) {
-            campaign = await NewsletterCampaign.findById(campaignId).session(session);
-
-            if (!campaign) {
-                await session.abortTransaction();
-                session.endSession();
-                return res.status(404).json({ message: "Campaign not found" });
-            }
-
-            if (campaign.status === "SENT") {
-                await session.abortTransaction();
-                session.endSession();
-                return res.status(400).json({ message: "Campaign already sent" });
-            }
-
-            campaign.subject = subject;
-            campaign.htmlContent = htmlContent;
-        } else {
-            const created = await NewsletterCampaign.create(
-                [
-                    {
-                        subject,
-                        htmlContent,
-                        status: "DRAFT",
-                    },
-                ],
-                { session }
+            // Claim it in one step: only a campaign that isn't sent / being sent.
+            campaign = await NewsletterCampaign.findOneAndUpdate(
+                {
+                    _id: campaignId,
+                    $or: [
+                        { status: { $in: ["DRAFT", "SCHEDULED", "FAILED"] } },
+                        { status: "SENDING", updatedAt: { $lte: new Date(Date.now() - STUCK_AFTER_MS) } },
+                    ],
+                },
+                { $set: claim },
+                { new: true }
             );
-
-            campaign = created[0];
+            if (!campaign) {
+                const exists = await NewsletterCampaign.exists({ _id: campaignId });
+                return res.status(exists ? 400 : 404).json({
+                    message: exists ? "This campaign has already been sent (or is being sent)." : "Campaign not found",
+                });
+            }
+        } else {
+            campaign = await NewsletterCampaign.create(claim);
         }
 
-        /* ================= MARK AS SENDING ================= */
-
-        campaign.status = "SENDING";
-        await campaign.save({ session });
-
-        /* ================= LOAD EMAIL LAYOUT ================= */
-
-        const templatePath = path.join(
-            process.cwd(),
-            "emails",
-            "newsletter-layout.html"
-        );
-
-        const layout = fs.readFileSync(templatePath, "utf8");
-
-        /* ================= PREPARE PERSONALIZED EMAILS ================= */
+        const layout = fs.readFileSync(path.join(process.cwd(), "emails", "newsletter-layout.html"), "utf8");
 
         const emailPayloads = subscribers.map((subscriber) => {
-            const unsubscribeUrl = `${process.env.BASE_URL}/api/customer/newsletter/unsubscribe?token=${subscriber.unsubscribeToken}`;
-
-            const finalHtml = layout
-                .replace(/{{CONTENT}}/g, htmlContent)
-                .replace(/{{UNSUBSCRIBE_LINK}}/g, unsubscribeUrl);
-
+            const unsubscribeUrl = unsubscribeUrlFor(subscriber.unsubscribeToken);
             return {
                 email: subscriber.email,
-                html: finalHtml,
+                unsubscribeUrl,
+                html: layout
+                    .replace(/{{CONTENT}}/g, htmlContent)
+                    .replace(/{{UNSUBSCRIBE_LINK}}/g, unsubscribeUrl),
             };
         });
 
-        /* ================= SEND EMAILS ================= */
-
-        const result = await sendBulkNewsletter(emailPayloads, subject);
-
-        /* ================= UPDATE CAMPAIGN STATUS ================= */
-
-        campaign.status = "SENT";
-        campaign.sentAt = new Date();
-        campaign.totalRecipients = emailPayloads.length;
-        campaign.successCount = result.success;
-        campaign.failureCount = result.failure;
-
-        await campaign.save({ session });
-
-        await session.commitTransaction();
-        session.endSession();
-
-        return res.json({
-            message: "Newsletter sent successfully",
+        res.status(202).json({
+            message: `Sending to ${emailPayloads.length} subscriber${emailPayloads.length === 1 ? "" : "s"}. The campaign list shows the progress.`,
             total: emailPayloads.length,
-            success: result.success,
-            failure: result.failure,
             campaignId: campaign._id,
         });
+
+        // In the background, after answering.
+        const campaignRef = campaign._id;
+        sendBulkNewsletter(emailPayloads, subject, async ({ success, failure }) => {
+            await NewsletterCampaign.updateOne(
+                { _id: campaignRef },
+                { $set: { successCount: success, failureCount: failure } }
+            ).catch(() => {});
+        })
+            .then(({ success, failure }) =>
+                NewsletterCampaign.updateOne(
+                    { _id: campaignRef },
+                    {
+                        $set: {
+                            status: success === 0 && failure > 0 ? "FAILED" : "SENT",
+                            sentAt: new Date(),
+                            successCount: success,
+                            failureCount: failure,
+                            ...(success === 0 && failure > 0 ? { errorMessage: "No email could be sent (check Brevo)." } : {}),
+                        },
+                    }
+                )
+            )
+            .catch(async (error) => {
+                console.error("NEWSLETTER SEND ERROR:", error);
+                await NewsletterCampaign.updateOne(
+                    { _id: campaignRef },
+                    { $set: { status: "FAILED", errorMessage: String(error?.message || error).slice(0, 300) } }
+                ).catch(() => {});
+            });
     } catch (error) {
-        await session.abortTransaction();
-        session.endSession();
-
         console.error("NEWSLETTER SEND ERROR:", error);
-
-        return res.status(500).json({
-            message: "Failed to send newsletter",
-        });
+        if (!res.headersSent) {
+            return res.status(500).json({ message: "Failed to send newsletter" });
+        }
     }
 };
 

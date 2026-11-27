@@ -9,7 +9,8 @@ export const env = {
   JWT_CUSTOMER_SECRET: process.env.JWT_CUSTOMER_SECRET,
   JWT_ADMIN_SECRET: process.env.JWT_ADMIN_SECRET,
 
-  JWT_CUSTOMER_EXPIRES: process.env.JWT_CUSTOMER_EXPIRES || "15m",
+  // How long a customer stays logged in on the website (shops usually use weeks).
+  JWT_CUSTOMER_EXPIRES: process.env.JWT_CUSTOMER_EXPIRES || "30d",
   JWT_ADMIN_EXPIRES: process.env.JWT_ADMIN_EXPIRES || "20m",
 
   TWILIO_ACCOUNT_SID: process.env.TWILIO_ACCOUNT_SID,

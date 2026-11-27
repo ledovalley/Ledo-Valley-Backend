@@ -21,6 +21,7 @@ import {
     printManifest,
     markReturnedToUs,
     updateManualShipping,
+  updateShippingAddress,
     getCourierOptions,
     bookPickupAgain,
     changeCourier,
@@ -63,6 +64,7 @@ router.delete("/orders/:orderId/notes/:noteId", authenticateAdmin, deleteOrderNo
 router.patch("/orders/:orderId/attention-handled", authenticateAdmin, markAttentionHandled);
 router.patch("/orders/:orderId/returned-to-us", authenticateAdmin, markReturnedToUs);
 router.patch("/orders/:orderId/shipping-details", authenticateAdmin, updateManualShipping);
+router.patch("/orders/:orderId/shipping-address", authenticateAdmin, updateShippingAddress);
 router.get("/orders/:orderId/couriers", authenticateAdmin, getCourierOptions);
 router.post("/orders/:orderId/pickup-again", authenticateAdmin, bookPickupAgain);
 router.post("/orders/:orderId/change-courier", authenticateAdmin, changeCourier);

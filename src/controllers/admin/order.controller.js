@@ -1,5 +1,5 @@
 import Order from "../../models/Order.js";
-import { sendRefundEmail, sendOrderShippedEmail, sendOrderDeliveredEmail } from "../../services/email.service.js";
+import { sendRefundEmail, sendOrderShippedEmail, sendOrderDeliveredEmail, sendOrderCancelledEmail } from "../../services/email.service.js";
 import { refundPayU, refundAccepted, refundMessage } from "../../services/payu.service.js";
 import { addCreditNote, ensureInvoiceNumber } from "../../services/invoiceNumber.service.js";
 import {
@@ -17,6 +17,7 @@ import {
 import { generateBulkInvoicePDF } from "../../services/invoice.service.js";
 import { buildOrderQuery, notify, restoreStock, logEvent, adminLabel, withRtoNote } from "../../utils/orderHelpers.js";
 import { reconcileOrder } from "../../services/paymentReconciliation.service.js";
+import { computeOrderTax } from "../../utils/gst.js";
 
 /* ======================================================
    LIST ALL ORDERS (ADMIN)
@@ -350,7 +351,8 @@ export const updateOrderStatus = async (req, res) => {
 
       if (stockWasTaken) await restoreStock(order);
 
-      if (refunded) await notify(sendRefundEmail, order, "REFUND EMAIL");
+      // One email: cancelled, the reason, and the refund (replaces the separate refund email).
+      await notify((o) => sendOrderCancelledEmail(o, { reason: remarks, refunded }), order, "CANCELLED EMAIL");
 
       return res.json({
         message: refunded ? "Order cancelled and refund started" : "Order cancelled",
@@ -1088,6 +1090,81 @@ export const markReturnedToUs = async (req, res) => {
   } catch (error) {
     console.error("RETURNED TO US ERROR:", error);
     res.status(500).json({ message: error?.message ? `Couldn't update the order: ${error.message}` : "Couldn't update the order" });
+  }
+};
+
+/*
+ * PATCH /admin/orders/:orderId/shipping-address
+ * Correct the delivery address or phone (e.g. the customer called about a
+ * typo). Only until the pickup is booked or the parcel is sent: after that
+ * the courier already has the address. Saved in the order history (old → new).
+ * If the state changes between Assam and elsewhere, the GST split
+ * (CGST + SGST or IGST) on the invoice is worked out again.
+ */
+const ADDRESS_FIELDS = ["name", "phone", "addressLine1", "addressLine2", "city", "state", "pincode"];
+
+export const updateShippingAddress = async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.orderId);
+    if (!order) return res.status(404).json({ message: "Order not found" });
+
+    const editable =
+      ["PLACED", "PAYMENT_PENDING", "PAYMENT_SUCCESS", "PAYMENT_FAILED"].includes(order.status) &&
+      !order.shipping?.shipmentId &&
+      !order.shipping?.awbCode &&
+      !order.shipping?.manual;
+    if (!editable) {
+      return res.status(400).json({
+        message: "The pickup is already booked (or the parcel sent), so the address can't be changed here. Change it with the courier.",
+      });
+    }
+
+    const next = {};
+    for (const f of ADDRESS_FIELDS) next[f] = String(req.body?.[f] ?? "").trim().slice(0, f === "addressLine1" || f === "addressLine2" ? 200 : 80);
+    next.phone = next.phone.replace(/[\s-]/g, "").replace(/^(\+91|91|0)(?=\d{10}$)/, "");
+
+    if (!next.name || !next.addressLine1 || !next.city || !next.state || !next.pincode || !next.phone) {
+      return res.status(400).json({ message: "Name, phone, address line 1, city, state and pincode are needed." });
+    }
+    if (!/^[6-9]\d{9}$/.test(next.phone)) {
+      return res.status(400).json({ message: "The phone number should be a 10-digit Indian mobile number." });
+    }
+    if (!/^[1-9]\d{5}$/.test(next.pincode)) {
+      return res.status(400).json({ message: "The pincode should be 6 digits." });
+    }
+
+    const before = order.shippingAddress?.toObject ? order.shippingAddress.toObject() : { ...(order.shippingAddress || {}) };
+    const changed = ADDRESS_FIELDS.filter((f) => String(before[f] || "") !== next[f]);
+    if (!changed.length) return res.json({ message: "Nothing changed", order });
+
+    order.shippingAddress = { ...before, ...next };
+
+    // Assam ↔ another state changes CGST + SGST ↔ IGST.
+    if (changed.includes("state") && order.tax?.goodsRate !== undefined) {
+      const tax = computeOrderTax({
+        itemsTotal: order.itemsTotal,
+        discountAmount: order.discountAmount,
+        shippingAmount: order.shippingAmount,
+        goodsRate: order.tax.goodsRate,
+        state: next.state,
+      });
+      order.tax = tax;
+      order.gstAmount = tax.totalGst;
+    }
+
+    const LABEL = { name: "Name", phone: "Phone", addressLine1: "Address", addressLine2: "Address line 2", city: "City", state: "State", pincode: "Pincode" };
+    logEvent(
+      order,
+      "Delivery address changed",
+      changed.map((f) => `${LABEL[f]}: ${before[f] || "—"} → ${next[f] || "—"}`).join("; ").slice(0, 500),
+      await adminLabel(req)
+    );
+    await order.save();
+
+    res.json({ message: "Delivery address updated", order });
+  } catch (error) {
+    console.error("UPDATE SHIPPING ADDRESS ERROR:", error);
+    res.status(500).json({ message: "Couldn't update the address" });
   }
 };
 

@@ -94,7 +94,8 @@ export const validateCoupon = async (req, res) => {
 
   if (orderAmount < coupon.minOrderAmount) {
     return res.status(400).json({
-      message: `Minimum order amount ₹${coupon.minOrderAmount}`,
+      // Item total = the teas, before delivery charges.
+      message: `Your item total needs to be ₹${coupon.minOrderAmount} or more for this coupon. Add ₹${Math.ceil(coupon.minOrderAmount - orderAmount)} more to use it.`,
     });
   }
 

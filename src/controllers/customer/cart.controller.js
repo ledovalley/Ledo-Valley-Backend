@@ -27,6 +27,7 @@ export const getCart = async (req, res) => {
     await populateCart(customer);
 
     const validCartItems = [];
+    let priceChanged = false;
     const formattedCart = customer.cart.map((item) => {
       const product = item.product;
 
@@ -38,11 +39,16 @@ export const getCart = async (req, res) => {
       if (product.status !== "ACTIVE") return null;
       if (variant.status !== "ACTIVE" || !variant.availability) return null;
 
+      // Always show today's price: checkout charges the current price, so the
+      // cart must not show the price from when the tea was added.
+      const price = variant.finalPrice;
+      if (item.priceAtAdd !== price) priceChanged = true;
+
       validCartItems.push({
         product: product._id,
         variantId: item.variantId,
         quantity: item.quantity,
-        priceAtAdd: item.priceAtAdd,
+        priceAtAdd: price,
       });
 
       return {
@@ -59,11 +65,11 @@ export const getCart = async (req, res) => {
           weight: variant.weight,
         },
         quantity: item.quantity,
-        priceAtAdd: item.priceAtAdd,
+        priceAtAdd: price,
       };
     });
 
-    if (validCartItems.length !== customer.cart.length) {
+    if (validCartItems.length !== customer.cart.length || priceChanged) {
       customer.cart = validCartItems;
       await customer.save();
     }
