@@ -1,3 +1,4 @@
+import { makeUpdateBanner, makeReorderBanners, nextBannerOrder } from "./bannerEditing.js";
 import ShopBanner from "../../models/ShopBanner.js";
 import cloudinary from "../../services/cloudinary.service.js";
 
@@ -6,7 +7,7 @@ import cloudinary from "../../services/cloudinary.service.js";
 ========================= */
 export const getAllBanners = async (req, res) => {
     const banners = await ShopBanner.find()
-        .sort({ order: 1 })
+        .sort({ order: 1, createdAt: 1 })
         .lean();
 
     res.json(banners);
@@ -45,7 +46,7 @@ export const createBanner = async (req, res) => {
             };
         }
 
-        const banner = await ShopBanner.create(bannerData);
+        const banner = await ShopBanner.create({ ...bannerData, order: await nextBannerOrder(ShopBanner) });
 
         res.json(banner);
     } catch (error) {
@@ -109,3 +110,7 @@ export const toggleBanner = async (req, res) => {
 
     res.json({ message: "Updated" });
 };
+
+/* Edit (text, link, tea type, pictures) and set the order. */
+export const updateBanner = makeUpdateBanner(ShopBanner, { withTeaType: true });
+export const reorderBanners = makeReorderBanners(ShopBanner);

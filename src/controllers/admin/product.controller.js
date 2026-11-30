@@ -270,12 +270,22 @@ export const updateVariant = async (req, res) => {
       return res.status(404).json({ message: "Variant not found" });
     }
 
+    let stockChangedMeanwhile = 0;
     if (req.body.stock !== undefined) {
       const parsedStock = Number(req.body.stock);
       if (isNaN(parsedStock) || parsedStock < 0) {
         return res.status(400).json({ message: "Invalid stock value" });
       }
-      variant.stock = parsedStock;
+      // stockWas = the stock shown when the form was opened. If orders (or a
+      // cancellation) changed the stock since, keep those changes: apply only
+      // the difference staff typed, instead of overwriting with an old figure.
+      const stockWas = Number(req.body.stockWas);
+      if (req.body.stockWas !== undefined && Number.isFinite(stockWas) && variant.stock !== stockWas) {
+        stockChangedMeanwhile = variant.stock - stockWas;
+        variant.stock = Math.max(0, variant.stock + (parsedStock - stockWas));
+      } else {
+        variant.stock = parsedStock;
+      }
     }
 
     if (req.body.sellingPrice !== undefined) {
@@ -335,6 +345,8 @@ export const updateVariant = async (req, res) => {
       success: true,
       message: "Variant updated successfully",
       variant,
+      // e.g. -2 = two packs were sold while the form was open (already allowed for).
+      stockChangedMeanwhile,
     });
   } catch (error) {
     console.error("UPDATE VARIANT ERROR:", error);

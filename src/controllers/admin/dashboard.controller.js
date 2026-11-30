@@ -145,7 +145,7 @@ export const getDashboardStats = async (req, res, next) => {
       }),
       Order.countDocuments({ status: "RETURN_REQUESTED" }),
       Order.countDocuments({ status: "CANCELLED", "payment.status": "REFUND_PENDING" }),
-      ContactInquiry.countDocuments({ status: "PENDING" }),
+      ContactInquiry.countDocuments({ status: "PENDING", spam: { $ne: true } }),
       countLowStock(lowStockThreshold),
     ]);
 

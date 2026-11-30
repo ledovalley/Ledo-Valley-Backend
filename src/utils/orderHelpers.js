@@ -1,4 +1,4 @@
-import Product from "../models/Product.js";
+import { adjustStock } from "./stockAdjust.js";
 import Admin from "../models/Admin.js";
 
 /* Fields customers must never see (staff notes, history, cost prices). */
@@ -123,17 +123,7 @@ export const notify = async (sendFn, order, label = "EMAIL") => {
 export const restoreStock = async (order) => {
   for (const item of order.items) {
     try {
-      const product = await Product.findById(item.productId);
-      const variant = product?.variants.id(item.variantId);
-      if (!variant) continue;
-
-      variant.stock += item.quantity;
-      variant.availability =
-        variant.stock > 0 &&
-        variant.status === "ACTIVE" &&
-        product.status === "ACTIVE";
-
-      await product.save();
+      await adjustStock(item.productId, item.variantId, item.quantity);
     } catch (error) {
       console.error(
         `RESTOCK FAILED for order ${order.orderNumber}, variant ${item.variantId}:`,

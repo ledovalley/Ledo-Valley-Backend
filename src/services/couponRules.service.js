@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import Order from "../models/Order.js";
+import Coupon from "../models/Coupon.js";
 import { env } from "../config/env.js";
 
 /*
@@ -10,6 +11,8 @@ import { env } from "../config/env.js";
  * a customer's first order or their one use).
  */
 const PAID = ["SUCCESS", "REFUND_PENDING", "REFUNDED"];
+// A cancelled order doesn't use up a first order or a one-per-customer coupon.
+const COUNTS = { "payment.status": { $in: PAID }, status: { $ne: "CANCELLED" } };
 
 export const couponHasCustomerRules = (coupon) =>
   !!(coupon?.firstOrderOnly || coupon?.onePerCustomer || coupon?.forCustomer);
@@ -25,13 +28,13 @@ export const customerCouponProblem = async (coupon, customerId, session = null) 
   }
 
   if (coupon.firstOrderOnly) {
-    const q = Order.exists({ customerId, "payment.status": { $in: PAID } });
+    const q = Order.exists({ customerId, ...COUNTS });
     if (session) q.session(session);
     if (await q) return "This coupon is only for your first order.";
   }
 
   if (coupon.onePerCustomer) {
-    const q = Order.exists({ customerId, "coupon.code": coupon.code, "payment.status": { $in: PAID } });
+    const q = Order.exists({ customerId, "coupon.code": coupon.code, ...COUNTS });
     if (session) q.session(session);
     if (await q) return "You've already used this coupon.";
   }
@@ -48,5 +51,25 @@ export const optionalCustomerId = (req) => {
     return decoded?.role === "CUSTOMER" && decoded.sub ? decoded.sub : null;
   } catch {
     return null;
+  }
+};
+
+/*
+ * A paid order with a coupon was cancelled: give the use back, so a coupon
+ * with a usage limit (including one-use Refer-a-friend rewards) can be used
+ * again. Call only for orders whose payment had succeeded (that's when the
+ * use was counted).
+ */
+export const returnCouponUse = async (order, session = null) => {
+  const code = order?.coupon?.code;
+  if (!code) return;
+  try {
+    await Coupon.updateOne(
+      { code, usedCount: { $gt: 0 } },
+      { $inc: { usedCount: -1 } },
+      session ? { session } : {}
+    );
+  } catch (error) {
+    console.error("COUPON USE RETURN FAILED:", order.orderNumber, error?.message || error);
   }
 };

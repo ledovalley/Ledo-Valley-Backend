@@ -21,16 +21,34 @@ const smsPerNetwork = rateLimit({
 
 export const smsOtpLimiter = [smsPerNetwork, smsPerPhone];
 
-// General rate limiter for email OTP requests
-export const emailOtpLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5, // Limit each IP to 5 requests per window
-  message: {
-    message: "Too many requests from this IP, please try again later",
+/*
+ * Emailed codes (sign-up, forgot password, resend code).
+ * Counted per email address (5 per 15 minutes), so one person can't flood
+ * an inbox, plus a generous cap per network (40 per 15 minutes). Many mobile
+ * customers in India share one network address, so a low per-network limit
+ * blocked genuine customers during busy times.
+ */
+const emailOtpPerEmail = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  keyGenerator: (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 100);
+    return email ? `email|${email}` : `ip|${ipKeyGenerator(req.ip || "")}`;
   },
+  message: { message: "Too many codes sent to this email. Please wait 15 minutes and try again." },
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+const emailOtpPerNetwork = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 40,
+  message: { message: "Too many requests right now. Please wait a few minutes and try again." },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const emailOtpLimiter = [emailOtpPerNetwork, emailOtpPerEmail];
 
 /*
  * Password login: 10 tries per 15 minutes for the same email from the same
@@ -77,3 +95,27 @@ export const deliveryCheckLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+/*
+ * "Track my order" without logging in: 20 look-ups per 10 minutes per network,
+ * and 8 per order number (so nobody can try phone numbers against one order).
+ */
+const trackPerNetwork = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 20,
+  message: { message: "Too many look-ups. Please wait a few minutes and try again." },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+const trackPerOrder = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 8,
+  keyGenerator: (req) => {
+    const n = String(req.body?.orderNumber || "").trim().replace(/^#/, "").toUpperCase().slice(0, 20);
+    return n ? `order|${n}` : `ip|${ipKeyGenerator(req.ip || "")}`;
+  },
+  message: { message: "Too many look-ups for this order. Please wait 10 minutes and try again." },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+export const trackOrderLimiter = [trackPerNetwork, trackPerOrder];

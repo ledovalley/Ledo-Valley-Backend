@@ -45,6 +45,10 @@ const contactInquirySchema = new mongoose.Schema(
             type: String,
         },
 
+        // Looked like junk (bot / random letters): shown in the Spam tab, no email sent.
+        spam: { type: Boolean, default: false, index: true },
+        spamReason: String,
+
         respondedAt: Date,
     },
     { timestamps: true }

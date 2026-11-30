@@ -6,6 +6,7 @@ import { sendDailySummary } from "./ownerAlerts.service.js";
 import { sendCartReminders } from "./cartReminder.service.js";
 import { sendReviewRequests } from "./reviewRequest.service.js";
 import { issueReferralRewards, cleanupExpiredRewards } from "./referral.service.js";
+import ContactInquiry from "../models/ContactInquiry.js";
 
 /**
  * CRON SERVICE
@@ -95,6 +96,23 @@ export const initCronJobs = () => {
     cron.schedule(
         "0 8 * * *",
         () => sendDailySummary().catch((e) => console.error("DAILY SUMMARY ERROR:", e?.message || e)),
+        { timezone: "Asia/Kolkata" }
+    );
+
+    // 3:30 AM: delete spam enquiries older than 30 days (so the Spam tab doesn't pile up).
+    cron.schedule(
+        "30 3 * * *",
+        async () => {
+            try {
+                const { deletedCount } = await ContactInquiry.deleteMany({
+                    spam: true,
+                    createdAt: { $lt: new Date(Date.now() - 30 * 24 * 3600 * 1000) },
+                });
+                if (deletedCount) console.log(`SPAM CLEANUP: deleted ${deletedCount} old spam enquiries`);
+            } catch (e) {
+                console.error("SPAM CLEANUP ERROR:", e?.message || e);
+            }
+        },
         { timezone: "Asia/Kolkata" }
     );
 

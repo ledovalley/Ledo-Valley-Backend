@@ -4,6 +4,8 @@ import {
     createBanner,
     deleteBanner,
     toggleBanner,
+    updateBanner,
+    reorderBanners,
 } from "../../controllers/admin/shopBanner.controller.js";
 
 import { authenticateAdmin } from "../../middlewares/authenticateAdmin.js";
@@ -21,6 +23,17 @@ router.post(
         { name: "mobileImage", maxCount: 1 },
     ]),
     createBanner
+);
+
+router.patch("/reorder", authenticateAdmin, reorderBanners);
+router.put(
+    "/:id",
+    authenticateAdmin,
+    uploadShopBannerImage.fields([
+        { name: "image", maxCount: 1 },
+        { name: "mobileImage", maxCount: 1 },
+    ]),
+    updateBanner
 );
 
 router.delete(

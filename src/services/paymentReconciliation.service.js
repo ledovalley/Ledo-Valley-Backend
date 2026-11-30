@@ -1,5 +1,4 @@
 import Order from "../models/Order.js";
-import Product from "../models/Product.js";
 import Customer from "../models/Customer.js";
 import Coupon from "../models/Coupon.js";
 import { verifyPayUPayments } from "./payu.service.js";
@@ -8,6 +7,7 @@ import { sendNewOrderAlert } from "./ownerAlerts.service.js";
 import { noteIfNoCourier } from "./deliveryCoverage.service.js";
 import { assignInvoiceNumber } from "./invoiceNumber.service.js";
 import { historyPush, logEvent } from "../utils/orderHelpers.js";
+import { adjustStock } from "../utils/stockAdjust.js";
 
 /*
  * One place that records a successful PayU payment, used by:
@@ -122,19 +122,14 @@ export const markOrderPaid = async (orderId, { txnid, mihpayid, amount, source, 
   const shortages = [];
   for (const item of flipped.items) {
     try {
-      const product = await Product.findById(item.productId);
-      const variant = product?.variants.id(item.variantId);
-      if (!variant) {
+      const result = await adjustStock(item.productId, item.variantId, -item.quantity);
+      if (!result) {
         shortages.push(`${item.variantSku || item.productName} (product no longer exists)`);
         continue;
       }
-      if (variant.stock < item.quantity) {
-        shortages.push(`${item.variantSku}: needed ${item.quantity}, had ${variant.stock}`);
+      if (result.before < item.quantity) {
+        shortages.push(`${item.variantSku}: needed ${item.quantity}, had ${Math.max(0, result.before)}`);
       }
-      variant.stock = Math.max(0, variant.stock - item.quantity);
-      variant.availability =
-        variant.stock > 0 && variant.status === "ACTIVE" && product.status === "ACTIVE";
-      await product.save();
     } catch (error) {
       shortages.push(`${item.variantSku}: stock update failed`);
       console.error("STOCK UPDATE FAILED:", flipped.orderNumber, error?.message || error);

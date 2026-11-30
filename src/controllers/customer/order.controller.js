@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
 import Order from "../../models/Order.js";
-import Product from "../../models/Product.js";
 import { env } from "../../config/env.js";
 import { generateInvoicePDF } from "../../services/invoice.service.js";
 import { ensureInvoiceNumber } from "../../services/invoiceNumber.service.js";
@@ -9,6 +8,8 @@ import { reconcileOrder } from "../../services/paymentReconciliation.service.js"
 import { CUSTOMER_HIDDEN_FIELDS, logEvent, notify } from "../../utils/orderHelpers.js";
 import { refundPayU, refundAccepted, refundMessage } from "../../services/payu.service.js";
 import { addCreditNote } from "../../services/invoiceNumber.service.js";
+import { returnCouponUse } from "../../services/couponRules.service.js";
+import { adjustStock } from "../../utils/stockAdjust.js";
 import { sendRefundEmail } from "../../services/email.service.js";
 
 /* ======================================================
@@ -178,28 +179,12 @@ export const cancelMyOrder = async (req, res) => {
 
         if (order.payment.status === "SUCCESS") {
             for (const item of order.items) {
-                const product = await Product.findById(
-                    item.productId
-                ).session(session);
-
-                const variant = product?.variants.id(
-                    item.variantId
-                );
-
-                if (variant) {
-                    variant.stock += item.quantity;
-
-                    variant.availability =
-                        variant.stock > 0 &&
-                        variant.status === "ACTIVE" &&
-                        product.status === "ACTIVE";
-
-                    await product.save({ session });
-                }
+                await adjustStock(item.productId, item.variantId, item.quantity, session);
             }
 
-            // Staff refund this from the admin ("Refunds to process").
+            // Refunded automatically below (or by staff from "Refunds to process").
             order.payment.status = "REFUND_PENDING";
+            await returnCouponUse(order, session);
         }
 
         logEvent(

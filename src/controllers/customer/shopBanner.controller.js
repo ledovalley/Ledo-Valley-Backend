@@ -11,13 +11,13 @@ export const getActiveShopBanners = async (req, res) => {
   }
 
   let banners = await ShopBanner.find(query)
-    .sort({ order: 1 })
+    .sort({ order: 1, createdAt: 1 })
     .lean();
 
   // Fallback: if no specific banners for requested teaType, show generic ones
   if (teaType && banners.length === 0) {
     banners = await ShopBanner.find({ isActive: true, teaType: null })
-      .sort({ order: 1 })
+      .sort({ order: 1, createdAt: 1 })
       .lean();
   }
 

@@ -108,7 +108,8 @@ export const sendOrderConfirmationEmail = async (order) => {
   const html = template
     .replace(/{{ORDER_NUMBER}}/g, order.orderNumber)
     .replace(/{{TOTAL}}/g, order.grandTotal.toFixed(2))
-    .replace(/{{ORDER_URL}}/g, orderUrl);
+    .replace(/{{ORDER_URL}}/g, orderUrl)
+    .replace(/{{TRACK_URL}}/g, `${env.FRONTEND_URL.replace(/\/$/, "")}/track-order`);
 
   await sendEmail({
     to: order.customerSnapshot.email,

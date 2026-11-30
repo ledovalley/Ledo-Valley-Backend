@@ -437,6 +437,10 @@ orderSchema.pre("save", async function (next) {
 orderSchema.index({ "customerSnapshot.email": 1 });
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ "payment.status": 1 });
+// Shiprocket status updates look an order up by these (all parts of an $or
+// need an index, or every update scans the whole orders collection).
+orderSchema.index({ "shipping.shiprocketOrderId": 1 }, { sparse: true });
+orderSchema.index({ "shipping.awbCode": 1 }, { sparse: true });
 orderSchema.index({ "invoice.number": 1 }, { unique: true, partialFilterExpression: { "invoice.number": { $type: "string" } } });
 
 export default mongoose.model("Order", orderSchema);

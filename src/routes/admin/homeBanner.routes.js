@@ -4,6 +4,8 @@ import {
     createHomeBanner,
     deleteHomeBanner,
     toggleHomeBanner,
+    updateHomeBanner,
+    reorderHomeBanners,
 } from "../../controllers/admin/homeBanner.controller.js";
 
 import { authenticateAdmin } from "../../middlewares/authenticateAdmin.js";
@@ -23,6 +25,16 @@ router.post(
     createHomeBanner
 );
 
+router.patch("/reorder", authenticateAdmin, reorderHomeBanners);
+router.put(
+    "/:id",
+    authenticateAdmin,
+    uploadShopBannerImage.fields([
+        { name: "image", maxCount: 1 },
+        { name: "mobileImage", maxCount: 1 },
+    ]),
+    updateHomeBanner
+);
 router.delete("/:id", authenticateAdmin, deleteHomeBanner);
 router.patch("/:id/toggle", authenticateAdmin, toggleHomeBanner);
 

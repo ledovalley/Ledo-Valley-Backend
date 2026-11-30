@@ -1,3 +1,4 @@
+import { makeUpdateBanner, makeReorderBanners, nextBannerOrder } from "./bannerEditing.js";
 import HomeBanner from "../../models/HomeBanner.js";
 import cloudinary from "../../services/cloudinary.service.js";
 
@@ -7,7 +8,7 @@ import cloudinary from "../../services/cloudinary.service.js";
 export const getAllHomeBanners = async (req, res) => {
     try {
         const banners = await HomeBanner.find()
-            .sort({ order: 1 })
+            .sort({ order: 1, createdAt: 1 })
             .lean();
         res.json(banners);
     } catch (error) {
@@ -47,6 +48,7 @@ export const createHomeBanner = async (req, res) => {
             };
         }
 
+        bannerData.order = await nextBannerOrder(HomeBanner);
         const banner = await HomeBanner.create(bannerData);
         res.json(banner);
     } catch (error) {
@@ -96,3 +98,7 @@ export const toggleHomeBanner = async (req, res) => {
         res.status(500).json({ message: "Update failed" });
     }
 };
+
+/* Edit (text, link, pictures) and set the order. */
+export const updateHomeBanner = makeUpdateBanner(HomeBanner);
+export const reorderHomeBanners = makeReorderBanners(HomeBanner);

@@ -12,15 +12,17 @@ export const listInquiries = async (req, res) => {
             search,
         } = req.query;
 
-        const query = {};
+        // Spam is listed only in its own tab (?spam=true).
+        const query = { spam: req.query.spam === "true" ? true : { $ne: true } };
 
         if (status) query.status = status;
 
         if (search) {
+            const safe = String(search).slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             query.$or = [
-                { fullName: { $regex: search, $options: "i" } },
-                { email: { $regex: search, $options: "i" } },
-                { subject: { $regex: search, $options: "i" } },
+                { fullName: { $regex: safe, $options: "i" } },
+                { email: { $regex: safe, $options: "i" } },
+                { subject: { $regex: safe, $options: "i" } },
             ];
         }
 
@@ -36,9 +38,12 @@ export const listInquiries = async (req, res) => {
             ContactInquiry.countDocuments(query),
         ]);
 
+        const spamCount = await ContactInquiry.countDocuments({ spam: true });
+
         res.json({
             inquiries,
             total,
+            spamCount,
             page: Number(page),
             pages: Math.ceil(total / Number(limit)),
         });
@@ -97,5 +102,25 @@ export const updateInquiryStatus = async (req, res) => {
         res.status(500).json({
             message: "Failed to update inquiry",
         });
+    }
+};
+
+/* =========================================
+   SPAM / NOT SPAM
+   PATCH /contact/:inquiryId/spam  { spam: true | false }
+========================================= */
+export const setInquirySpam = async (req, res) => {
+    try {
+        const spam = req.body?.spam === true;
+        const inquiry = await ContactInquiry.findByIdAndUpdate(
+            req.params.inquiryId,
+            { $set: { spam, ...(spam ? { spamReason: "Marked as spam by staff" } : {}) }, ...(spam ? {} : { $unset: { spamReason: 1 } }) },
+            { new: true }
+        );
+        if (!inquiry) return res.status(404).json({ message: "Inquiry not found" });
+        res.json({ message: spam ? "Moved to Spam" : "Moved back to enquiries", inquiry });
+    } catch (error) {
+        console.error("SET INQUIRY SPAM ERROR:", error);
+        res.status(500).json({ message: "Failed to update inquiry" });
     }
 };

@@ -18,6 +18,7 @@ import { generateBulkInvoicePDF } from "../../services/invoice.service.js";
 import { buildOrderQuery, notify, restoreStock, logEvent, adminLabel, withRtoNote } from "../../utils/orderHelpers.js";
 import { reconcileOrder } from "../../services/paymentReconciliation.service.js";
 import { computeOrderTax } from "../../utils/gst.js";
+import { returnCouponUse } from "../../services/couponRules.service.js";
 
 /* ======================================================
    LIST ALL ORDERS (ADMIN)
@@ -349,7 +350,10 @@ export const updateOrderStatus = async (req, res) => {
       logEvent(order, "Order cancelled", remarks || "", by);
       await order.save();
 
-      if (stockWasTaken) await restoreStock(order);
+      if (stockWasTaken) {
+        await restoreStock(order);
+        await returnCouponUse(order); // the coupon can be used again
+      }
 
       // One email: cancelled, the reason, and the refund (replaces the separate refund email).
       await notify((o) => sendOrderCancelledEmail(o, { reason: remarks, refunded }), order, "CANCELLED EMAIL");

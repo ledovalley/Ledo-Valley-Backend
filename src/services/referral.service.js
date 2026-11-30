@@ -91,7 +91,8 @@ export const checkReferralCode = async ({ code, customerId, itemsTotal, address,
     return { problem: "This referral code can't be used on this account." };
   }
 
-  const q = Order.exists({ customerId, "payment.status": { $in: PAID } });
+  // Cancelled orders don't count: someone who cancelled can still use a friend's code.
+  const q = Order.exists({ customerId, "payment.status": { $in: PAID }, status: { $ne: "CANCELLED" } });
   if (session) q.session(session);
   if (await q) return { problem: "Referral codes are for a first order only." };
 
